@@ -75,13 +75,11 @@ DONE only when all of these hold:
     every user journey in GOAL.md. Missing -> `[from lead] FINAL PASS`.
   - No open PRs, and no secrets in the repo.
 Then:
-  - Start the app from your worktree (origin/main): `crew env`, then
-    `./.agent/init.sh`. It keeps running after your turn.
-  - `crew serve <your web port>` puts it on the tailnet and prints the link.
   - Open a `lead/done` PR setting STATUS to DONE, with a line in PROGRESS.md, and
     send it to the Reviewer to merge.
-  - Write the DONE report here, for the owner: the link, what was built, known
-    gaps, blocked features, how to run it.
+  - Write the DONE report here, for the owner: what was built, known gaps,
+    blocked features, how to run it. Once the PR is merged, the heartbeat starts
+    the owner's preview of main; its link is in `crew status`.
 Cannot progress (everything left is blocked or depends on a blocked feature, or
 more than 10% is blocked): the same with STATUS BLOCKED, and a BLOCKED report
 here (each blocked feature: what was tried, why it failed, the decision needed).

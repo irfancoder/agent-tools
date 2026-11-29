@@ -24,6 +24,8 @@ usage() {
   crew stop <repo>           heartbeat, agents and dev servers off; nothing is deleted
   crew resume <repo>         everything back on; the lead carries on from the files
   crew remove <repo>         delete a stopped crew: its databases, worktrees and ports
+  crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
+                             (--stop ends it, --reset wipes its data and seeds it again)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
   crew unpause               lift a pause; heartbeats carry on
 
@@ -31,7 +33,7 @@ usage() {
   crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
-  crew serve <port>          put a local port on the tailnet at https://<host>:8443
+  crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
   crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
 
@@ -84,6 +86,8 @@ load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name
     [ "$base" -lt 5000 ] || die "no free port block (9 crews at most); remove a stale line from $cfg/ports"
     echo "$slug $base" >> "$cfg/ports"
   fi
+  # crew preview: the block's last ports, and an https port of its own.
+  pwt="$home/preview" pweb=$((base + 90)) papi=$((base + 91)) phttps=$((8443 + (base - 4100) / 100))
 }
 ghr() { GH_TOKEN="$(cat "$tokenfile")" gh "$@"; }
 # The crew's live terminals (its four agents and its heartbeat), as JSON.
@@ -163,22 +167,35 @@ write_env() { # write_env <role>
     ui_warn "wt-$1 (${on:-detached, with uncommitted changes}) has no scripts/env.ts yet, so its .env stays as it is; once it's on the latest $default: crew env"
     return 0
   fi
-  node "$wt/scripts/env.ts" --force --port "$(port_of "$1" api)" \
-    --web-port "$(port_of "$1" web)" --database "$(db_of "$1")" >/dev/null
+  env_at "$wt" "$(port_of "$1" api)" "$(port_of "$1" web)" "$(db_of "$1")"
 }
-# Stop whatever listens on the crew's ports: the dev servers init.sh leaves running.
+env_at() { node "$1/scripts/env.ts" --force --port "$2" --web-port "$3" --database "$4" >/dev/null; } # env_at <wt> <api> <web> <db>
+# Stop whatever listens on these ports: the dev servers init.sh leaves running.
+kill_listeners() { # kill_listeners <port>...
+  local pids=()
+  mapfile -t pids < <(lsof -t -sTCP:LISTEN "${@/#/-iTCP:}" 2>/dev/null || true)
+  [ "${#pids[@]}" -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true
+}
 ports_down() {
   local r ports=()
   for r in "${roles[@]}"; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
-  local pids=()
-  mapfile -t pids < <(lsof -t -sTCP:LISTEN "${ports[@]/#/-iTCP:}" 2>/dev/null || true)
-  [ "${#pids[@]}" -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true
+  kill_listeners "${ports[@]}"
 }
+end_terminal() { hc kill "$1" >/dev/null 2>&1 || true; hc rm "$1" >/dev/null 2>&1 || true; }
 # End the crew's terminals (agents and heartbeat) and remove them from hc.
 end_terminals() {
-  local all t; all="$(terminals | jq -r '.[].address')"
-  for t in $all; do hc kill "$t" >/dev/null 2>&1 || true; done
-  for t in $all; do hc rm "$t" >/dev/null 2>&1 || true; done
+  local t
+  for t in $(terminals | jq -r '.[].address'); do end_terminal "$t"; done
+}
+# A worktree and its database (a SQLite file inside it goes with it). The
+# database exists only once the dev script ran, which needs installed
+# dependencies; pg-db.ts needs them too.
+drop_worktree() { # drop_worktree <wt>
+  if [ -f "$1/apps/api/scripts/pg-db.ts" ]; then
+    if [ -d "$1/node_modules" ]; then (cd "$1" && node apps/api/scripts/pg-db.ts --drop) || ui_warn "couldn't drop $1's database"
+    else ui_warn "left $1's database, if it has one: pg-db.ts needs installed dependencies"; fi
+  fi
+  git -C "$repo" worktree remove --force "$1"
 }
 
 # --- start / resume -------------------------------------------------------
@@ -291,6 +308,7 @@ open_crew() { # open_crew start|resume
   else
     hc send "$lead" "The crew just started and there is no goal yet: read the repo, then wait for the owner to agree the goal with you here (your section 1)." >/dev/null
   fi
+  if [ -f "$home/PREVIEW" ]; then preview_start; ui_ok "preview: $(preview_url)"; fi
   log "crew $how"
   ui_done "The crew is up."
   if [ "$how" = start ]; then
@@ -595,6 +613,8 @@ status_one() {
   [ -z "$until" ] || ui_kv paused "$(ui_c 33 "$until")"
   blocked="$(main_file .agent/DECISIONS.md | grep -cE 'Blocked F-[0-9]+' || true)"
   ui_kv blocked "${blocked:-0} (Blocked entries in DECISIONS.md)"
+  if preview_running; then ui_kv preview "$(preview_url) (main$([ ! -f "$home/preview.seeded" ] || echo ", demo data"))"
+  else ui_kv preview "off (crew preview $repo)"; fi
   agents="$(terminals)"
   st="$(jq -r --arg n "$slug-heartbeat" 'if any(.[]; .name == $n) then "running" else "off" end' <<<"$agents")"
   ui_kv heartbeat "$(ui_state "$st"); last: $(tail -n1 "$home/heartbeat.log" 2>/dev/null || echo never)"
@@ -642,7 +662,13 @@ heartbeat() {
   esac
   fetch
   s="$(main_status)"
-  case "$s" in DONE|BLOCKED) log "stop: STATUS $s"; return 1 ;; esac
+  case "$s" in
+    DONE)
+      # The owner's look at the finished app: the preview of main.
+      if preview_start; then log "stop: STATUS DONE; preview at $(preview_url)"; else log "stop: STATUS DONE; the preview didn't start"; fi
+      return 1 ;;
+    BLOCKED) log "stop: STATUS $s"; return 1 ;;
+  esac
   # Nothing to route while every crewmate is busy and main hasn't moved.
   head="$(git -C "$home/wt-lead" rev-parse "origin/$default")"
   helpers="$(jq -r --arg s "$slug" '[.[] | select(.name | IN($s + "-planner", $s + "-builder", $s + "-reviewer")) | .status] | join(" ")' <<<"$all")"
@@ -663,14 +689,85 @@ heartbeat_loop() {
   log "heartbeat ended"
 }
 
-serve() {
-  local port="${1:?usage: crew serve <port>}"
-  [[ "$port" =~ ^[0-9]+$ ]] || die "port must be a number"
-  # One app at a time on :8443 (homenix's Rakazo has 443). tailscale needs to
-  # let you change serve: homenix sets you as its operator.
-  tailscale serve --https=8443 off >/dev/null 2>&1 || true
-  tailscale serve --bg --https=8443 "http://127.0.0.1:$port" >/dev/null || die "tailscale serve failed (are you its operator? tailscale set --operator=\$USER)"
-  echo "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):8443"
+serve() { # serve <port> [<https port>]
+  local port="${1:?usage: crew serve <port> [<https port>]}" https="${2:-8443}"
+  [[ "$port" =~ ^[0-9]+$ && "$https" =~ ^[0-9]+$ ]] || die "ports must be numbers"
+  # One app per https port (homenix's Rakazo has 443). tailscale needs to let
+  # you change serve: homenix sets you as its operator.
+  tailscale serve --https="$https" off >/dev/null 2>&1 || true
+  tailscale serve --bg --https="$https" "http://127.0.0.1:$port" >/dev/null || die "tailscale serve failed (are you its operator? tailscale set --operator=\$USER)"
+  echo "https://$(ts_host):$https"
+}
+ts_host() { : "${ts_host:=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName | rtrimstr(".")')}"; echo "$ts_host"; }
+
+# --- crew preview: the owner's copy of main ---------------------------------
+# $pwt: a checkout of main no agent touches, with its own ports and database,
+# demo data from .agent/project.json's "seed" (run once on a fresh database),
+# on the tailnet at $phttps. Its terminal (the crew's preview tab) follows main.
+# $home/PREVIEW: it's on, so crew resume brings it back.
+preview_url() { echo "https://$(ts_host):$phttps"; }
+preview_running() { [ -n "$(hc_status "$slug-preview")" ]; }
+preview_start() {
+  touch "$home/PREVIEW"
+  preview_running && return 0
+  require_app
+  git -C "$repo" fetch --quiet origin "$default"
+  [ -d "$pwt" ] || git -C "$repo" worktree add --quiet --detach "$pwt" "origin/$default"
+  [ -f "$pwt/scripts/env.ts" ] && [ -x "$pwt/.agent/init.sh" ] || die "$default has no scripts/env.ts and .agent/init.sh yet (agent-kit's layout), which the preview runs"
+  hc_spawn "$slug-preview" "$pwt" "$space" preview --no-parent --label "crew-preview=$slug" -- \
+    crew preview-run "$repo" >/dev/null
+}
+preview_stop() { # its terminal, dev servers and tailnet port; PREVIEW stays
+  end_terminal "$slug-preview"
+  kill_listeners "$pweb" "$papi"
+  tailscale serve --https="$phttps" off >/dev/null 2>&1 || true
+}
+preview_drop() { [ ! -d "$pwt" ] || drop_worktree "$pwt"; rm -f "$home/preview.seeded"; }
+say() { echo "$(date +%H:%M) $*"; }
+# The preview terminal's program: start it, then each minute check main. A
+# change outside .agent/ (or stopped dev servers) restarts it on the new main;
+# an .agent/-only merge (PROGRESS, passes) is just checked out.
+preview_run() {
+  local head
+  cd "$pwt"
+  serve "$pweb" "$phttps" >/dev/null
+  while :; do
+    say "starting $(git log -1 --format='%h %s')"
+    if preview_up; then say "ready: $(preview_url)"; else say "it didn't start (see .agent/logs/dev.log); trying again when $default moves"; fi
+    head="$(git rev-parse HEAD)"
+    while sleep 60; do
+      git fetch --quiet origin "$default" 2>/dev/null || continue
+      if [ "$(git rev-parse "origin/$default")" != "$head" ]; then
+        git diff --quiet "$head" "origin/$default" -- . ':!.agent' || { say "$default moved: $(git log -1 --format='%h %s' "origin/$default")"; break; }
+        git checkout --quiet --detach "origin/$default"; head="$(git rev-parse HEAD)"
+      fi
+      lsof -t -sTCP:LISTEN -iTCP:"$pweb" >/dev/null 2>&1 || { say "the web server stopped; restarting"; break; }
+    done
+    kill_listeners "$pweb" "$papi"
+    git checkout --quiet --detach "origin/$default"
+  done
+}
+preview_up() {
+  local seed
+  env_at "$pwt" "$papi" "$pweb" "$(db_of preview)" || return 1
+  ./.agent/init.sh || return 1
+  seed="$(node -e 'try { process.stdout.write(String(JSON.parse(require("fs").readFileSync(".agent/project.json", "utf8")).seed ?? "")) } catch {}')"
+  [ -n "$seed" ] && [ ! -f "$home/preview.seeded" ] || return 0
+  say "demo data: $seed"
+  # shellcheck disable=SC1091 # the project's own .env
+  if (set -a; source .env; set +a; bash -c "$seed"); then touch "$home/preview.seeded"
+  else say "the seed failed; crew preview $repo --reset runs it again"; fi
+}
+preview_cmd() { # preview_cmd [--stop|--reset]
+  case "${1:-}" in
+    "") preview_start
+        ui_ok "Preview of $default: $(preview_url)"
+        ui_hint "it starts in the crew's preview tab and follows $default; crew preview $repo --stop ends it" ;;
+    --stop) preview_stop; rm -f "$home/PREVIEW"; ui_ok "Preview stopped. Its data is kept: crew preview $repo starts it again." ;;
+    --reset) preview_stop; preview_drop; preview_start
+        ui_ok "Preview reset, with fresh demo data: $(preview_url)" ;;
+    *) die "usage: crew preview <repo> [--stop|--reset]" ;;
+  esac
 }
 
 # Delete a stopped crew: its databases and their _e2e copies (through the
@@ -686,16 +783,10 @@ remove() {
     [ -z "$(git -C "$wt" rev-list HEAD --not --remotes)" ] || die "$wt has commits that aren't pushed"
   done
   ports_down
+  preview_stop
+  preview_drop
   for r in "${roles[@]}"; do
-    wt="$home/wt-$r"
-    [ -d "$wt" ] || continue
-    # A database exists only once the dev script ran, which needs installed
-    # dependencies; pg-db.ts needs them too.
-    if [ -f "$wt/apps/api/scripts/pg-db.ts" ]; then
-      if [ -d "$wt/node_modules" ]; then node "$wt/apps/api/scripts/pg-db.ts" --drop
-      else ui_warn "left $wt's database, if it has one: pg-db.ts needs installed dependencies"; fi
-    fi
-    git -C "$repo" worktree remove --force "$wt"
+    [ ! -d "$home/wt-$r" ] || drop_worktree "$home/wt-$r"
   done
   rm -rf "$home"
   sed -i "/^$slug /d" "$cfg/ports"
@@ -780,6 +871,7 @@ case "$cmd" in
     load "${1:?usage: crew stop <repo>}"
     end_terminals
     ports_down
+    preview_stop
     log "crew stop"
     ui_ok "Crew stopped on $repo."
     ui_hint "Its databases, worktrees, KICKOFF, ports and PRs are kept; crew resume $repo carries on." ;;
@@ -792,6 +884,8 @@ case "$cmd" in
   heartbeat) load "${1:?}"; heartbeat || true ;;
   heartbeat-loop) load "${1:?}"; heartbeat_loop ;;
   serve) serve "$@" ;;
+  preview) load "${1:?usage: crew preview <repo> [--stop|--reset]}"; shift; preview_cmd "$@" ;;
+  preview-run) load "${1:?}"; preview_run ;;
   check-features) check_features "$@" ;;
   hook) hook ;;
   ""|-h|--help|help) usage ;;

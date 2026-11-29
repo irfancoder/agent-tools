@@ -90,7 +90,6 @@ let
     ];
   };
   crewExtraAllow = {
-    lead = [ "Bash(crew serve:*)" ];
     reviewer = [ "Bash(gh pr merge:*)" ];
   };
   crewSettings = linkFarm "crew-settings" (
