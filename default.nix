@@ -68,14 +68,16 @@ let
         ++ map (s: "gh pr ${s}") [
           "list" "view" "create" "edit" "ready" "comment" "checkout" "diff" "close" "checks"
         ]
+        # Reading issues (the goal and your decisions live there), not writing them.
+        ++ map (s: "gh issue ${s}") [ "view" "list" ]
         # Talking to crewmates, never starting or ending terminals.
         ++ map (s: "hc ${s}") [ "send" "ls" "get" "read" "wait" ]
         ++ [
           "crew check-features" "crew status" "crew pause" "crew env" "crew agent"
-          # npm, yarn and bun for adopted repos that use them; they can run anything, as pnpm can.
-          "pnpm" "npx" "npm" "yarn" "bun" "node" "./.agent/init.sh" ".agent/init.sh"
+          # npm, yarn and bun for adopted repos that use them; they and python3 can run anything, as pnpm can.
+          "pnpm" "npx" "npm" "yarn" "bun" "node" "python3" "./.agent/init.sh" ".agent/init.sh"
           "cd" "ls" "cat" "head" "tail" "wc" "grep" "rg" "find" "jq" "mkdir" "cp" "mv" "echo"
-          "date" "test" "sort" "diff" "chmod +x" "pwd"
+          "date" "test" "sort" "diff" "chmod +x" "pwd" "touch"
         ]
         ++ lib.concatMap (flag: map (host: "curl ${flag}http://${host}") [ "localhost" "127.0.0.1" ]) [ "" "-s " ]
       );
