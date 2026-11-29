@@ -104,10 +104,11 @@ let
         # on NixOS, so it fails although the browser runs (homenix also sets
         # this system-wide, but crew terminals don't read the login env).
         env.PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1";
-        # Checks feature_list.json before every `git commit`, and refuses a push
-        # to main or a force push (see `crew hook`).
+        # Before every tool call: refuses it while `crew pause` is on, checks
+        # feature_list.json before a `git commit`, and refuses a push to main or a
+        # force push (see `crew hook`).
         hooks.PreToolUse = [
-          { matcher = "Bash"; hooks = [ { type = "command"; command = "crew hook"; } ]; }
+          { matcher = "*"; hooks = [ { type = "command"; command = "crew hook"; } ]; }
         ];
       });
     }) crewRoleNames
