@@ -142,8 +142,14 @@ pause() {
 # created by the project's dev script (apps/api/scripts/pg-db.ts), on the
 # machine's one Postgres server (postgres.nix).
 write_env() { # write_env <role>
-  node "$home/wt-$1/scripts/env.ts" --force --port "$(port_of "$1" api)" \
-    --web-port "$(port_of "$1" web)" --database "$(db_of "$1")" 2>/dev/null
+  local wt="$home/wt-$1" on
+  if [ ! -f "$wt/scripts/env.ts" ]; then
+    on="$(git -C "$wt" branch --show-current)"
+    ui_warn "wt-$1 (${on:-detached, with uncommitted changes}) has no scripts/env.ts yet, so its .env stays as it is; once it's on the latest $default: crew env"
+    return 0
+  fi
+  node "$wt/scripts/env.ts" --force --port "$(port_of "$1" api)" \
+    --web-port "$(port_of "$1" web)" --database "$(db_of "$1")" >/dev/null
 }
 # Stop whatever listens on the crew's ports: the dev servers init.sh leaves running.
 ports_down() {
@@ -219,8 +225,17 @@ open_crew() { # open_crew start|resume
 
   git -C "$repo" fetch --quiet origin
   kit_ready || die "$ghname isn't in agent-kit's layout yet (no scripts/env.ts and .agent/ checks on $default). For an existing repo: crew adopt $repo, merge its PR, then crew start."
+  # Each crewmate's worktree, on the latest main: a new one, or one an earlier
+  # crew left idle (detached, nothing uncommitted). One on a branch, or with
+  # changes, holds that crewmate's work, and stays as it is.
+  local wt
   for r in "${roles[@]}"; do
-    [ -d "$home/wt-$r" ] || git -C "$repo" worktree add --quiet --detach "$home/wt-$r" "origin/$default"
+    wt="$home/wt-$r"
+    if [ ! -d "$wt" ]; then
+      git -C "$repo" worktree add --quiet --detach "$wt" "origin/$default"
+    elif [ -z "$(git -C "$wt" branch --show-current)" ] && [ -z "$(git -C "$wt" status --porcelain)" ]; then
+      git -C "$wt" checkout --quiet --detach "origin/$default"
+    fi
   done
   # A start is a new goal; a resume carries on with the agreed one.
   [ "$how" = resume ] || rm -f "$home/KICKOFF"
