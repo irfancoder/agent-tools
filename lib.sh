@@ -179,7 +179,47 @@ hc_ready() {
   done
   return 1
 }
-# ui_ready <role> <name>: hc_ready with the role's spinner. Start agents one at
-# a time, each once the last is ready: the app places a new terminal in the
-# order it hears of it, which is what keeps the panes in order.
-ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1")" $!; }
+# ui_ready <role> <name>: hc_ready with the role's spinner (and its model).
+# Start agents one at a time, each once the last is ready: the app places a
+# new terminal in the order it hears of it, which is what keeps the panes in order.
+ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1" 12) $(ui_dim "$3")" $!; } # ui_ready <role> <name> <model>
+
+# --- models ---------------------------------------------------------------
+# Each role's Claude model: Opus where judgment matters most (the lead's
+# calls, the plan, the review), Sonnet for the builder, which spends the most
+# tokens and whose work the hooks, e2e and an Opus reviewer all check. Then
+# ~/.config/agent-tools/models ("<role> <model>" lines) for this machine, then
+# --model <role>=<model> for one start. Aliases (opus, sonnet) follow new versions.
+declare -A models=([lead]=opus [planner]=opus [builder]=sonnet [reviewer]=opus)
+models_set() { # models_set <role>=<model>...
+  local kv
+  for kv in "$@"; do
+    [[ "$kv" == *=?* ]] && [ -n "${models[${kv%%=*}]+x}" ] \
+      || die "a model is <role>=<model>, the role being lead, planner, builder or reviewer (got: $kv)"
+    models[${kv%%=*}]="${kv#*=}"
+  done
+}
+# --model <role>=<model> in a script's options: `--model|--model=*) take_model "$@"; shift "$took" ;;`
+picks=() took=0
+# shellcheck disable=SC2034 # took is read by the callers
+take_model() {
+  if [ "$1" = --model ]; then picks+=("${2:?--model needs <role>=<model>}"); took=2
+  else picks+=("${1#--model=}"); took=1; fi
+}
+# models_resolve [saved file]: the defaults, then this machine's file, then a
+# saved file (a crew's own), then the --model picks.
+models_resolve() {
+  models_from
+  [ -z "${1:-}" ] || models_from "$1"
+  models_set "${picks[@]}"
+}
+models_save() { local r; for r in lead planner builder reviewer; do echo "$r ${models[$r]}"; done > "$1"; }
+models_line() { printf 'lead %s, planner %s, builder %s, reviewer %s' "${models[lead]}" "${models[planner]}" "${models[builder]}" "${models[reviewer]}"; }
+models_from() { # models_from [file]: its "<role> <model>" lines, if it exists (default: this machine's)
+  local f="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/models}" r m
+  [ -f "$f" ] || return 0
+  while read -r r m _; do
+    case "$r" in ""|"#"*) continue ;; esac
+    models_set "$r=$m"
+  done < "$f"
+}

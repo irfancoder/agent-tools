@@ -34,10 +34,14 @@ usage() {
   --dir <path>               where the project goes (default ~/workspace/<name>)
   --brief-file <path|->      your brief, word for word ("-": stdin)
   --start                    crew start it once it's ready
+  --model <role>=<model>     (new, start, resume) a role's model, e.g. builder=opus
   --title --variant --db --ui --reason --owner -y   go to agent-kit; anything else after --
 
-# The crew
+# Models
+  per machine in ~/.config/agent-tools/models ("builder opus" lines), or for one
+  start with --model; a resume keeps the crew's. Here now:
 USAGE
+  models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The crew")"
   ui_roles
   echo
 }
@@ -171,8 +175,8 @@ write_launchers() {
         printf 'export GIT_CONFIG_KEY_%s=%q GIT_CONFIG_VALUE_%s=%q\n' "$k" "${kv%%=*}" "$k" "${kv#*=}"
         k=$((k + 1))
       done
-      printf 'cd %q && exec claude --permission-mode dontAsk --model opus --settings %q --add-dir %q --append-system-prompt-file %q\n' \
-        "$home/wt-$r" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
+      printf 'cd %q && exec claude --permission-mode dontAsk --model %q --settings %q --add-dir %q --append-system-prompt-file %q\n' \
+        "$home/wt-$r" "${models[$r]}" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
     )
   done
 }
@@ -202,6 +206,10 @@ open_crew() { # open_crew start|resume
   ui_ok "worktrees, .env files and ports from $base"
   for r in "${roles[@]}"; do prompt_for "$r" > "$home/prompt-$r.md"; done
 
+  # Models: the defaults and this machine's file; a resume keeps the ones
+  # the crew started with; --model wins. Kept in the crew folder.
+  models_resolve "$([ "$how" = start ] || echo "$home/models")"
+  models_save "$home/models"
   write_launchers
   # The crew's space has two tabs: heartbeat | lead, and planner | builder |
   # reviewer. The heartbeat goes first: the app names a new space after its
@@ -214,9 +222,9 @@ open_crew() { # open_crew start|resume
   ui_ok "heartbeat: a beat every 30 minutes, beside the lead"
   sleep 1 # so the app hears of it first (see ui_ready)
   for r in "${roles[@]}"; do
-    hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo team)" \
-      --no-parent --label "crew=$slug" --label "role=$r" -- bash "$home/launch-$r" >/dev/null
-    ui_ready "$r" "$slug-$r" || die "the $r didn't start; see the crew's space in the app"
+    hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo helpers)" --no-parent --label "crew=$slug" --label "role=$r" \
+      -- bash "$home/launch-$r" >/dev/null
+    ui_ready "$r" "$slug-$r" "${models[$r]}" || die "the $r didn't start; see the crew's space in the app"
   done
 
   for r in planner builder reviewer; do
@@ -293,6 +301,7 @@ new_project() {
       --dir) dir="${2:?--dir needs a path}"; shift 2 ;;
       --dir=*) dir="${1#--dir=}"; shift ;;
       --start) start=1; shift ;;
+      --model|--model=*) take_model "$@"; shift "$took" ;;
       # agent-kit's own options (agent-kit --help); after --, anything at all.
       --title|--variant|--db|--ui|--brief-file|--reason|--owner) kit+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
       --title=*|--variant=*|--db=*|--ui=*|--brief-file=*|--reason=*|--owner=*|-y|--yes) kit+=("$1"); shift ;;
@@ -477,6 +486,7 @@ status_one() {
   st="$(jq -r --arg n "$slug-heartbeat" 'if any(.[]; .name == $n) then "running" else "off" end' <<<"$agents")"
   ui_kv heartbeat "$(ui_state "$st"); last: $(tail -n1 "$home/heartbeat.log" 2>/dev/null || echo never)"
   ui_kv ports "from $base (role n: web $base+10n, api +1)"
+  if [ -f "$home/models" ]; then models_from "$home/models"; ui_kv models "$(models_line)"; fi
   echo
   local -A state
   while IFS=$'\t' read -r r st; do state[$r]="$st"; done < <(jq -r --arg p "$slug-" '.[] | [(.name | ltrimstr($p)), .status // "starting"] | @tsv' <<<"$agents")
@@ -580,11 +590,23 @@ remove() {
   ui_hint "The repo, its branches and PRs are untouched."
 }
 
+# crew start|resume [<repo>] [--model <role>=<model>]...
+target=""
+start_args() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model|--model=*) take_model "$@"; shift "$took" ;;
+      -*) die "unknown option $1 (crew help)" ;;
+      *) [ -z "$target" ] || die "one repo at a time"; target="$1"; shift ;;
+    esac
+  done
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   new) new_project "$@" ;;
-  start) load "${1:-.}"; open_crew start ;;
-  resume) load "${1:?usage: crew resume <repo>}"; open_crew resume ;;
+  start) start_args "$@"; load "${target:-.}"; open_crew start ;;
+  resume) start_args "$@"; load "${target:?usage: crew resume <repo>}"; open_crew resume ;;
   stop)
     load "${1:?usage: crew stop <repo>}"
     end_terminals

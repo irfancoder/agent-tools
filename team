@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # team: four Claude Code agents for the current repo, as hc terminals in the
 # Herdr app, with you as the one who hands out the work:
-#   tab "lead": the lead, full screen. Paste the ticket there.
-#   tab "team": planner | builder | reviewer, on standby, the lead's children.
+#   the lead's tab: the lead, full screen. Paste a ticket there, or chat a goal.
+#   the helpers' tab: planner | builder | reviewer, on standby, the lead's children.
 # Run it from a terminal in the Herdr app, on the machine that has the repo.
 # `hc kill lead` (or closing the lead) ends all four.
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
@@ -11,7 +11,8 @@ ui_name=team ui_accent="51 45 39 33"
 usage() {
   ui_help "four Claude Codes in the Herdr app · you lead, they build" <<'USAGE'
 # Usage
-  team start [--mode branch|worktree]   open the team on the current repo, from a terminal in the app
+  team start [--mode branch|worktree] [--model <role>=<model>]...
+                                        open the team on the current repo, from a terminal in the app
   team help                             this help
 
 # Modes
@@ -20,8 +21,11 @@ usage() {
   worktree   each ticket gets its own worktree, ~/.herdr/worktrees/<repo>/<branch-slug>,
              opened as its own space in the app; your checkout is left alone
 
-# The team
+# Models
+  per machine in ~/.config/agent-tools/models ("builder opus" lines), or for one
+  start with --model. Here now:
 USAGE
+  models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The team")"
   ui_roles
   printf '\n  %s\n\n' "$(ui_dim "A new project? Scaffold it with agent-kit first, or use crew new.")"
 }
@@ -32,10 +36,12 @@ start_team() {
     case "$1" in
       --mode) mode="${2:?--mode needs branch or worktree}"; shift 2 ;;
       --mode=*) mode="${1#--mode=}"; shift ;;
+      --model|--model=*) take_model "$@"; shift "$took" ;;
       *) die "unknown argument: $1 (try team help)" ;;
     esac
   done
   case "$mode" in branch|worktree) ;; *) die "--mode must be branch or worktree" ;; esac
+  models_resolve "" # no saved models: a team starts fresh
   require_app
 
   local repo default home role
@@ -69,25 +75,25 @@ start_team() {
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
-  spawn() { # spawn <role> <tab> <parent option> [extra claude args...]
+  spawn() { # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]
     local role="$1" tab="$2" parent="$3"; shift 3
     hc_spawn "$role" "$home" "$space" "$repo:$tab" "$parent" -- \
-      claude --permission-mode auto --model opus --append-system-prompt-file "$roles/$role.md" "$@"
+      claude --permission-mode auto --model "${models[$role]}" --append-system-prompt-file "$roles/$role.md" "$@"
   }
   lead="$(spawn lead lead --no-parent)"
-  ui_ready lead lead || die "the lead didn't start; see it in the app"
-  spawn planner team "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
-  ui_ready planner planner || die "the planner didn't start; see the team tab"
-  spawn builder team "--parent=$lead" >/dev/null
-  ui_ready builder builder || die "the builder didn't start; see the team tab"
-  spawn reviewer team "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
-  ui_ready reviewer reviewer || die "the reviewer didn't start; see the team tab"
+  ui_ready lead lead "${models[lead]}" || die "the lead didn't start; see it in the app"
+  spawn planner helpers "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
+  ui_ready planner planner "${models[planner]}" || die "the planner didn't start; see the helpers' tab"
+  spawn builder helpers "--parent=$lead" >/dev/null
+  ui_ready builder builder "${models[builder]}" || die "the builder didn't start; see the helpers' tab"
+  spawn reviewer helpers "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
+  ui_ready reviewer reviewer "${models[reviewer]}" || die "the reviewer didn't start; see the helpers' tab"
 
-  hc send lead "Mode: $mode. Repo: $repo. Default branch: $default. Cycle folders go in: $home/.agent-cycles/. Your helpers: planner, builder, reviewer, all on standby in the team tab. Wait for Irfan to paste a ticket here." >/dev/null
+  hc send lead "Mode: $mode. Repo: $repo. Default branch: $default. Cycle folders go in: $home/.agent-cycles/. Your helpers: planner, builder, reviewer, all on standby in the helpers' tab. Wait for Irfan: a ticket pasted here, or a goal to agree in chat." >/dev/null
   local standby="STANDBY. Mode: $mode. Your lead is $lead (terminal 'lead'); report to it with hc send $lead. Read your instructions, reply with the one line 'ready', and wait. Don't read the repo or start work until the lead sends you a task."
   for role in planner builder reviewer; do hc send "$role" "$standby" >/dev/null; done
 
-  ui_done "The team is up." "Paste the ticket into the $(ui_role lead) tab."
+  ui_done "The team is up." "In the lead's tab, paste a ticket or chat a goal with the $(ui_role lead)."
 }
 
 cmd="${1:-}"; shift || true
