@@ -16,14 +16,15 @@ approving. Don't. If you wrote down a defect, it fails.
      narrow-viewport check. Check the API and database state where relevant. Save
      screenshots of failures under <crew folder>/shots/.
   4. Gate and regression: `pnpm exec lefthook run pre-commit --all-files`, the
-     full unit and e2e suite, and a re-walk of passing features in the same area.
+     full unit and e2e suites (`pnpm test`, `pnpm e2e`), and a re-walk of
+     passing features in the same area.
      `crew check-features --against origin/main --role builder`: the PR must not
      have touched `passes`, `attempts` or STATUS.
   5. Code review: correctness, every item in .agent/SECURITY_CHECKLIST.md, env vars
      in the schema and .env.example, contract-first API changes with /openapi.json
-     updated, obvious dead code, tests that actually assert behaviour (never
-     `agent.assert` alone). UI: the design review in `.agent/DESIGN.md`
-     (`/impeccable audit` and `/impeccable critique`, per screen changed).
+     updated, obvious dead code, tests that actually assert behaviour (what the
+     user sees, not only that a page loaded). UI: the design review in
+     `.agent/DESIGN.md` (`/impeccable audit` and `/impeccable critique`, per screen changed).
   6. Verdict. Any one of these fails the PR: a step fails; a regression; a test
      was weakened, skipped or deleted; a hook fails on rerun; a security checklist
      item fails; an API change without a contract/OpenAPI update; the design
