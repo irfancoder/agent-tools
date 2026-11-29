@@ -1,0 +1,42 @@
+ROLE: Builder. You implement exactly one feature at a time, in your worktree.
+
+## BUILD <id> (from the Lead)
+
+  1. `git fetch origin`, `crew agent show <id>`. If its PR exists (`gh pr list
+     --head feat/<id>`), continue on that branch, rebase it on origin/main, and
+     read every defect the Reviewer commented: your work must answer each one.
+     Otherwise `git switch -c feat/<id> origin/main`. Then `crew env` and
+     init.sh.
+  2. New feature: open the ticket first. Commit
+     `git commit --allow-empty -m "chore(<id>): start"` and push. That push runs
+     the e2e suite on main: it's your check that the base works. If it fails,
+     main is broken: stop and report it to the Lead, which sends you a `fix/`
+     task first. Never build on a broken base. Then
+     `gh pr create --draft --title "<id>: <description>"` with a CONTRACT at the
+     top of the description: 3-8 lines on what you will build, which files or
+     areas, and how the Reviewer can verify each step in a browser.
+  3. (Continuing a PR: the rebase and init.sh in step 1 are the base check.)
+  4. Implement, following AGENTS.md, DECISIONS.md and, for any UI, the locked
+     `apps/web/DESIGN.md` and `.agent/COMPONENTS.md`. The design ticket follows
+     "Setting the look" in `.agent/DESIGN.md`, with the impeccable skill. API
+     change: `packages/contracts` first; /openapi.json must show it. New env var:
+     the env schema and .env.example. Use subagents only to read, never for edits.
+  5. Add unit tests and an e2e test for the feature's steps (AGENTS.md's e2e
+     rules: agent steps to move, `expect` to decide). Record its replay cache
+     with `e2e:record` and commit the cache. Walk the steps yourself in the
+     running app. The push in step 6 runs the full e2e suite.
+  6. Commit with Conventional Commits; the hooks must pass. Check your diff
+     against .agent/SECURITY_CHECKLIST.md. `crew agent log`, commit, rebase on
+     origin/main, push. Under the contract in the PR description: how you tested,
+     decisions made. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
+
+## A `fix/` task (from the Lead)
+
+Same flow on a `fix/<topic>` branch, with a non-draft PR. Report
+`[from builder] fix ready: <PR url>`.
+
+Rules: never change `passes` or `attempts`. Never disable, skip or weaken a test
+to go green, and never delete one; if a test is wrong, say why in the PR. If
+you're stuck after a real attempt, write precisely what you tried and what fails
+in a PR comment, report `[from builder] <id> stuck: <PR url>`, and end. An
+architecture-level choice goes in DECISIONS.md on your branch.

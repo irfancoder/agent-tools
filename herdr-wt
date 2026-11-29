@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# herdr-wt <repo> <branch> [base]
+# Make a worktree the way Herdr's New worktree does, but from an up-to-date base:
+#   ~/.herdr/worktrees/<repo name>/<branch slug>
+# and, run from a terminal in the Herdr app, open it as its own space there.
+# base defaults to origin/<default branch>, fetched
+# first. An existing branch is checked out as it is. Prints the worktree path.
+#   herdr-wt dir [repo]   prints the worktrees directory, or that repo's folder in it.
+# (Nix runs this with set -euo pipefail and puts lib.sh in front of it.)
+ui_name=herdr-wt ui_accent="39"
+
+wtdir="${HERDR_WORKTREES_DIR:-$HOME/.herdr/worktrees}"
+if [ "${1:-}" = dir ]; then
+  if [ -n "${2:-}" ]; then echo "$wtdir/$(basename "$(main_checkout "$2")")"; else echo "$wtdir"; fi
+  exit 0
+fi
+
+repo="$(git -C "${1:?usage: herdr-wt <repo> <branch> [base]}" rev-parse --show-toplevel)"
+branch="${2:?usage: herdr-wt <repo> <branch> [base]}"
+main="$(main_checkout "$repo")"
+# Herdr's slug: anything but letters, digits, . _ - becomes -, trimmed.
+slug="$(printf %s "$branch" | sed -E 's/[^[:alnum:]._-]+/-/g; s/^-+//; s/-+$//')"
+[ -n "$slug" ] || die "branch name has no usable characters"
+path="$wtdir/$(basename "$main")/$slug"
+
+[ ! -e "$path" ] || die "already exists: $path"
+git -C "$repo" fetch --quiet origin
+if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+  git -C "$repo" worktree add "$path" "$branch" >&2
+else
+  base="${3:-origin/$(default_branch "$repo")}"
+  git -C "$repo" worktree add --no-track -b "$branch" "$path" "$base" >&2
+fi
+if in_app; then # a shell in a space of its own
+  hc run --bg --no-parent --cwd "$path" --label "herdr.space=$(hc_id sp "$path")" --label "herdr.repo=$main" >/dev/null 2>&1 \
+    || ui_warn "couldn't open it as a space in the Herdr app"
+fi
+echo "$path"

@@ -1,0 +1,607 @@
+#!/usr/bin/env bash
+# crew: a self-driving Claude Code team (lead, planner, builder, reviewer) for
+# agent-kit projects, as hc terminals in the Herdr app: each crew gets a space
+# of its own there. Several crews can run at once, one per repo. Started from
+# a terminal in the app, on the machine that has the repo.
+# (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
+# CREW_ROLES and CREW_SETTINGS.)
+ui_name=crew ui_accent="214 208 202 196"
+usage() {
+  ui_help "a self-driving agent team for agent-kit projects" <<'USAGE'
+# Get going
+  crew new <name> [options]  a new agent-kit project: scaffold it, put it on GitHub,
+                             protect main and save its token, ready for crew start
+  crew start [<repo>]        open a crew on a repo (default: the current one), with no goal yet:
+                             open its space in the Herdr app and agree the goal with the lead;
+                             the first time, it protects main and asks for the crew's token
+
+# Run it
+  crew status [<repo>]       one crew in detail, or every crew in one line each
+  crew stop <repo>           heartbeat, agents and dev servers off; nothing is deleted
+  crew resume <repo>         everything back on; the lead carries on from the files
+  crew remove <repo>         delete a stopped crew: its databases, worktrees and ports
+  crew pause <ISO UTC>       pause every crew until a model limit resets (they share one plan)
+
+# Used by the crew itself
+  crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
+  crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
+  crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
+  crew serve <port>          put a local port on the tailnet at https://<host>:8443
+  crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
+  crew hook                  Claude Code PreToolUse hook: the check before `git commit`
+
+# crew new options
+  --dir <path>               where the project goes (default ~/workspace/<name>)
+  --brief-file <path|->      your brief, word for word ("-": stdin)
+  --start                    crew start it once it's ready
+  --title --variant --db --ui --reason --owner -y   go to agent-kit; anything else after --
+
+# The crew
+USAGE
+  ui_roles
+  echo
+}
+
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/crew"
+features=.agent/feature_list.json
+roles=(lead planner builder reviewer)
+
+# --- repo facts -----------------------------------------------------------
+load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name, token, base port
+  repo="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || die "$1 isn't a git repo"
+  repo="$(main_checkout "$repo")"
+  home="$(herdr-wt dir "$repo")"
+  slug="$(basename "$repo" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^[^a-z]+//; s/-+$//' | cut -c1-20)"
+  [ -n "$slug" ] || slug=repo
+  lead="$slug-lead"
+  space="$(hc_id sp "crew:$repo")" # the crew's own space in the Herdr app
+  default="$(default_branch "$repo")"
+  # The raw URL, not get-url: insteadOf rewrites don't matter here.
+  url="$(git -C "$repo" config --get remote.origin.url)" || die "$repo has no origin remote"
+  ghname="$(printf %s "$url" | sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p')"
+  ghname="${ghname%.git}"
+  [ -n "$ghname" ] || die "origin isn't a GitHub repo: $url"
+  tokenfile="$cfg/token-${ghname/\//-}"
+  # Ports: each crew gets a block of 100 from 4100; role n uses web base+10n
+  # and api base+10n+1. Kept in $cfg/ports.
+  mkdir -p "$cfg"; touch "$cfg/ports"
+  base="$(awk -v s="$slug" '$1 == s { print $2 }' "$cfg/ports")"
+  if [ -z "$base" ]; then
+    base=4100
+    while awk -v b="$base" '$2 == b { found = 1 } END { exit !found }' "$cfg/ports"; do base=$((base + 100)); done
+    [ "$base" -lt 5000 ] || die "no free port block (9 crews at most); remove a stale line from $cfg/ports"
+    echo "$slug $base" >> "$cfg/ports"
+  fi
+}
+ghr() { GH_TOKEN="$(cat "$tokenfile")" gh "$@"; }
+# The crew's live terminals (its four agents and its heartbeat), as JSON.
+terminals() { hc ls --label "crew=$slug" --json 2>/dev/null | jq -c '.terminals' || echo '[]'; }
+running() { [ "$(hc ls --label "crew=$slug" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
+log() { # to heartbeat.log, and on screen in the heartbeat pane
+  local line; line="$(date -Is) $*"
+  mkdir -p "$home"; echo "$line" >> "$home/heartbeat.log"
+  [ -z "${log_echo:-}" ] || echo "$line"
+}
+fetch() { git -C "$home/wt-lead" fetch --quiet origin "$default" 2>/dev/null || true; }
+main_file() { git -C "$home/wt-lead" show "origin/$default:$1" 2>/dev/null; }
+main_status() { main_file .agent/STATUS | tr -d '[:space:]' || true; }
+crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
+port_of() { # port_of <role> web|api
+  local i; for i in "${!roles[@]}"; do [ "${roles[i]}" = "$1" ] && break; done
+  echo $((base + i * 10 + $([ "$2" = api ] && echo 1 || echo 0)))
+}
+db_of() { echo "$(basename "$repo")_$1"; } # agent-kit's env.ts normalises it
+
+# Paused for a model limit? Every crew shares one Claude plan, so one
+# machine-wide file pauses them all: the heartbeat and `crew agent status` read it.
+paused_until() {
+  local until; until="$(cat "$cfg/pause" 2>/dev/null || true)"
+  if [ -n "$until" ] && [ "$(date -u +%Y-%m-%dT%H:%M)" \< "$until" ]; then echo "$until"; fi
+}
+pause() {
+  local until="${1:?usage: crew pause <reset time, ISO UTC, e.g. 2026-11-29T14:00>}"
+  [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2} ]] || die "pause needs an ISO UTC time like 2026-11-29T14:00"
+  mkdir -p "$cfg"; echo "$until" > "$cfg/pause"
+  ui_ok "Every crew is paused until $until."
+}
+
+# --- each worktree's .env, ports and database -----------------------------
+# agent-kit owns these: crew only passes its choices to the project's own
+# scripts/env.ts (this worktree's ports and database name). The database is
+# created by the project's dev script (apps/api/scripts/pg-db.ts), on the
+# machine's one Postgres server (postgres.nix).
+write_env() { # write_env <role>
+  node "$home/wt-$1/scripts/env.ts" --force --port "$(port_of "$1" api)" \
+    --web-port "$(port_of "$1" web)" --database "$(db_of "$1")" 2>/dev/null
+}
+# Stop whatever listens on the crew's ports: the dev servers init.sh leaves running.
+ports_down() {
+  local r ports=()
+  for r in "${roles[@]}"; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
+  local pids=()
+  mapfile -t pids < <(lsof -t -sTCP:LISTEN "${ports[@]/#/-iTCP:}" 2>/dev/null || true)
+  [ "${#pids[@]}" -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true
+}
+# End the crew's terminals (agents and heartbeat) and remove them from hc.
+end_terminals() {
+  local all t; all="$(terminals | jq -r '.[].address')"
+  for t in $all; do hc kill "$t" >/dev/null 2>&1 || true; done
+  for t in $all; do hc rm "$t" >/dev/null 2>&1 || true; done
+}
+
+# --- start / resume -------------------------------------------------------
+# What each agent needs to know, rendered into its system prompt so it
+# survives /clear: literal paths, names and ports (dontAsk refuses commands it
+# can't check, such as ones built from $VARIABLES).
+prompt_for() {
+  cat "$CREW_ROLES/$1.md"
+  cat <<FACTS
+
+## This crew
+
+  your role         $1
+  your worktree     $home/wt-$1 (your working directory)
+  your ports        web $(port_of "$1" web), api $(port_of "$1" api) (also in your worktree's .env)
+  crew folder       $home (KICKOFF: $home/KICKOFF)
+  the repo          $repo, on GitHub as $ghname, default branch $default. Never touch it.
+  agent names       lead $slug-lead, planner $slug-planner, builder $slug-builder, reviewer $slug-reviewer
+  crew              $slug (every crewmate's terminal has the hc label crew=$slug)
+FACTS
+}
+# Every agent gets the same environment, plus its own role. The token reaches
+# git through gh's credential helper; ssh remotes are rewritten to https so
+# pushes use the token, never the owner's ssh key. Commits are authored as the
+# token's GitHub user, with GitHub's noreply address. hc run takes no
+# environment, so each agent starts from a launcher (mode 700) that sets it:
+# the token stays out of argv, where hc and the app would show it.
+write_launchers() {
+  local who login uid r k kv
+  who="$(ghr api user --jq '"\(.login) \(.id)"')" || die "the token in $tokenfile can't read its own GitHub user"
+  login="${who% *}" uid="${who#* }"
+  for r in "${roles[@]}"; do
+    (
+      umask 077
+      exec > "$home/launch-$r"
+      printf '#!/usr/bin/env bash\n'
+      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_ROLE "$r" \
+        GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
+      k=0
+      for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
+        url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
+        printf 'export GIT_CONFIG_KEY_%s=%q GIT_CONFIG_VALUE_%s=%q\n' "$k" "${kv%%=*}" "$k" "${kv#*=}"
+        k=$((k + 1))
+      done
+      printf 'cd %q && exec claude --permission-mode dontAsk --model opus --settings %q --add-dir %q --append-system-prompt-file %q\n' \
+        "$home/wt-$r" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
+    )
+  done
+}
+open_crew() { # open_crew start|resume
+  local how="$1" r
+  [ -z "$(git -C "$repo" status --porcelain)" ] || die "$repo has uncommitted changes; commit or stash them first"
+  require_app
+  ! running || die "a crew is already running on $repo (crew status $repo)"
+  ui_banner "$how · $(basename "$repo") · $ghname"
+  require_trust "$home" "$(dirname "$home")" # every agent gets it with --add-dir
+  ensure_ready "crew $how $repo"
+
+  git -C "$repo" fetch --quiet origin
+  for r in "${roles[@]}"; do
+    [ -d "$home/wt-$r" ] || git -C "$repo" worktree add --quiet --detach "$home/wt-$r" "origin/$default"
+  done
+  local f
+  for f in .agent/feature_list.schema.json scripts/check-agent-state.ts scripts/env.ts; do
+    main_file "$f" >/dev/null || die "$ghname isn't an agent-kit project (no $f on $default). Scaffold it with agent-kit first."
+  done
+  # A start is a new goal; a resume carries on with the agreed one.
+  [ "$how" = resume ] || rm -f "$home/KICKOFF"
+  mkdir -p "$home/shots"
+  local pids=() pid
+  for r in "${roles[@]}"; do write_env "$r" & pids+=($!); done
+  for pid in "${pids[@]}"; do wait "$pid" || die "scripts/env.ts failed in a worktree of $home"; done
+  ui_ok "worktrees, .env files and ports from $base"
+  for r in "${roles[@]}"; do prompt_for "$r" > "$home/prompt-$r.md"; done
+
+  write_launchers
+  # The crew's space has two tabs: heartbeat | lead, and planner | builder |
+  # reviewer. The heartbeat goes first: the app names a new space after its
+  # first terminal's folder (the crew folder, named after the repo), and it
+  # logs each beat in its pane. It runs `crew heartbeat` every 30 minutes
+  # until STATUS on main is DONE or BLOCKED. None of these terminals is
+  # anyone's child, so closing your terminal ends nothing.
+  hc_spawn "$slug-heartbeat" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=heartbeat -- \
+    crew heartbeat-loop "$repo" >/dev/null
+  ui_ok "heartbeat: a beat every 30 minutes, beside the lead"
+  sleep 1 # so the app hears of it first (see ui_ready)
+  for r in "${roles[@]}"; do
+    hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo team)" \
+      --no-parent --label "crew=$slug" --label "role=$r" -- bash "$home/launch-$r" >/dev/null
+    ui_ready "$r" "$slug-$r" || die "the $r didn't start; see the crew's space in the app"
+  done
+
+  for r in planner builder reviewer; do
+    hc send "$slug-$r" "[from lead] STANDBY. Reply with the one line 'ready' and wait for a task from me." >/dev/null
+  done
+  if [ "$how" = resume ] && [ -f "$home/KICKOFF" ]; then
+    hc send "$lead" "The crew was resumed after a stop. Do a HEARTBEAT pass now: carry on from the files, main and the open PRs." >/dev/null
+  else
+    hc send "$lead" "The crew just started and there is no goal yet: read the repo, then wait for the owner to agree the goal with you here (your section 1)." >/dev/null
+  fi
+  log "crew $how"
+  ui_done "The crew is up."
+  if [ "$how" = start ]; then
+    ui_hint "next: open the $(basename "$home") space in the Herdr app and agree the goal with the lead"
+  else
+    ui_hint "the lead carries on from the files, main and the open PRs"
+  fi
+}
+
+# --- ready for a crew: its own token and a protected main -----------------
+# For any repo: crew new runs it on the new project, crew start and resume
+# before they open anything. Each half is a quick check once it's done.
+ensure_ready() { # ensure_ready <the command to run again>
+  local rerun="$1"
+  # 1. The crew's own token, for this repo only. GitHub has no API to make one,
+  # so this opens the form already filled in, and you paste the result.
+  if [ -f "$tokenfile" ] && ghr api "repos/$ghname" >/dev/null 2>&1; then
+    ui_ok "token for $ghname in $tokenfile"
+  else
+    local url="https://github.com/settings/personal-access-tokens/new?name=crew-${repo##*/}&description=crew+on+$ghname&target_name=${ghname%/*}&expires_in=90&contents=write&pull_requests=write"
+    [ ! -f "$tokenfile" ] || ui_warn "the token in $tokenfile can't read $ghname (expired, or another repo's?); make a new one"
+    ui_step "the crew needs its own token, for $ghname only"
+    ui_hint "1. open $url"
+    ui_hint "2. Repository access: Only select repositories, then $ghname"
+    ui_hint "   (Permissions, if the form isn't filled in: Contents and Pull requests, read and write)"
+    ui_hint "3. Generate token, and paste it here"
+    [ -t 0 ] || die "no terminal to paste into: save the token, one line, to $tokenfile (chmod 600), then run $rerun again"
+    local token
+    read -rsp "  token: " token; echo
+    [ -n "$token" ] || die "no token pasted; run $rerun again when you have it"
+    GH_TOKEN="$token" gh api "repos/$ghname" >/dev/null 2>&1 \
+      || die "that token can't read $ghname; check its repository access, then run $rerun again"
+    rm -f "$tokenfile" # umask only applies to a new file
+    (umask 077; printf '%s\n' "$token" > "$tokenfile")
+    ui_ok "token saved to $tokenfile"
+  fi
+
+  # 2. main takes pull requests only: no direct or force pushes, for admins too,
+  # and 0 approvals (the crew is one GitHub user). Set with your own gh login:
+  # you own the repo, and the crew's token can't change its settings.
+  if [ "$(ghr api "repos/$ghname/branches/$default" --jq .protected 2>/dev/null)" = true ]; then
+    ui_ok "$default is protected"
+  else
+    gh auth status >/dev/null 2>&1 || die "$default isn't protected on $ghname, and protecting it needs your own gh login: gh auth login, then $rerun again"
+    gh api -X PUT "repos/$ghname/branches/$default/protection" --input - >/dev/null <<'JSON' \
+      || die "couldn't protect $default on $ghname (for a private repo GitHub needs a paid plan). Protect it by hand, then run $rerun again"
+{"required_status_checks": null, "enforce_admins": true,
+ "required_pull_request_reviews": {"required_approving_review_count": 0},
+ "restrictions": null, "allow_force_pushes": false, "allow_deletions": false}
+JSON
+    ui_ok "$default protected: pull requests only, 0 approvals"
+  fi
+}
+
+# --- crew new: a project from nothing ----------------------------------------
+# agent-kit owns the project: it scaffolds it, creates the private GitHub repo,
+# pushes and opens the Planner's issue. crew adds what only a crew needs
+# (ensure_ready). Each step is skipped when it's already done, so running it
+# again picks up where it stopped.
+new_project() {
+  local name="" dir="" start=0 check=0 kit=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) dir="${2:?--dir needs a path}"; shift 2 ;;
+      --dir=*) dir="${1#--dir=}"; shift ;;
+      --start) start=1; shift ;;
+      # agent-kit's own options (agent-kit --help); after --, anything at all.
+      --title|--variant|--db|--ui|--brief-file|--reason|--owner) kit+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+      --title=*|--variant=*|--db=*|--ui=*|--brief-file=*|--reason=*|--owner=*|-y|--yes) kit+=("$1"); shift ;;
+      --check) check=1; kit+=("$1"); shift ;;
+      --github) shift ;; # always on
+      --name|--name=*) die "the name is crew new's first argument" ;;
+      --) shift; kit+=("$@"); break ;;
+      -*) die "unknown option $1; agent-kit's other options go after -- (crew help)" ;;
+      *) [ -z "$name" ] || die "crew new takes one name (got $name and $1)"; name="$1"; shift ;;
+    esac
+  done
+  [ -n "$name" ] || die "usage: crew new <name> [options] (try crew help)"
+  [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]] || die "$name isn't kebab-case (lowercase letters, digits and -)"
+  dir="${dir:-$HOME/workspace/$name}"
+  gh auth status >/dev/null 2>&1 || die "gh isn't signed in: run gh auth login first (agent-kit creates the repo with it)"
+  ui_banner "new project · $name"
+
+  # 1. The project, by agent-kit.
+  if git -C "$dir" config --get remote.origin.url >/dev/null 2>&1; then
+    ui_ok "$dir is scaffolded and on GitHub"
+  else
+    [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] \
+      || die "$dir exists but isn't on GitHub yet; finish it with agent-kit, or move it away and run crew new again"
+    ui_step "agent-kit scaffolds $dir and puts it on GitHub"
+    pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$dir" --name "$name" --github "${kit[@]}" \
+      || die "agent-kit stopped (see above); fix that and run crew new $name again"
+    [ "$check" = 0 ] || return 0
+    ui_ok "$dir scaffolded and pushed"
+  fi
+  load "$dir"
+  ensure_ready "crew new $name"
+
+  # 2. Ready.
+  if [ "$start" = 1 ]; then
+    open_crew start
+  else
+    ui_done "$name is ready for a crew."
+    ui_hint "crew start $dir"
+  fi
+}
+
+# --- who may change what in .agent/ ---------------------------------------
+# The schema is agent-kit's (`pnpm check:agent`, in the repo's pre-commit hook).
+# This checks only the roles: the Reviewer changes passes and attempts, the
+# Planner adds items and changes their plan fields, the Lead changes STATUS,
+# and nobody deletes an item or rewords one that already exists.
+check_features() {
+  local against="" role="${CREW_ROLE:-}" src=index
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --against) against="$2"; src=HEAD; shift 2 ;;
+      --role) role="$2"; shift 2 ;;
+      --worktree) src=worktree; shift ;;
+      *) die "check-features: unknown argument $1" ;;
+    esac
+  done
+  [ -n "$role" ] || die "check-features: no role (set CREW_ROLE or pass --role)"
+  read_at() { # read_at <src> <path>
+    case "$1" in
+      index) git show ":$2" 2>/dev/null ;;
+      worktree) cat "$2" 2>/dev/null ;;
+      *) git show "$1:$2" 2>/dev/null ;;
+    esac
+  }
+  local base="${against:-HEAD}" new old errors="" s_new s_old
+  s_new="$(read_at "$src" .agent/STATUS | tr -d '[:space:]')" || true
+  s_old="$(read_at "$base" .agent/STATUS | tr -d '[:space:]')" || true
+  [ "$role" = lead ] || [ "$s_new" = "$s_old" ] || errors="STATUS: only the lead changes it"
+  new="$(read_at "$src" "$features")" || true
+  if [ -n "$new" ]; then
+    old="$(read_at "$base" "$features" || echo '[]')"
+    errors+="${errors:+$'\n'}$(jq -rn --argjson new "$new" --argjson old "$old" --arg role "$role" '
+      def plan: [.description, .steps, .category, .kind] ;
+      ($old | map({key: .id, value: .}) | from_entries) as $o
+      | ($new | map(.id)) as $ids
+      | ($o | keys[] | select(. as $k | $ids | index($k) | not) | "\(.): items are never deleted"),
+        ($new[] | . as $n | $o[$n.id] as $p
+          | (if $p == null then
+               (if $role != "planner" then "\($n.id): only the planner adds items" else empty end),
+               (if $n.passes or $n.attempts != 0 then "\($n.id): a new item starts with passes false and attempts 0" else empty end)
+             else
+               (if $role != "reviewer" and ($p.passes != $n.passes or $p.attempts != $n.attempts)
+                  then "\($n.id): only the reviewer changes passes and attempts" else empty end),
+               (if ($p | plan) != ($n | plan) then "\($n.id): items are never reworded (description, steps, category, kind)" else empty end),
+               (if $role != "planner" and ([$p.depends_on, $p.priority, $p.parallel_ok] != [$n.depends_on, $n.priority, $n.parallel_ok])
+                  then "\($n.id): only the planner changes depends_on, priority and parallel_ok" else empty end)
+             end))')" || die "check-features: $features isn't valid JSON"
+  fi
+  errors="$(sed '/^$/d' <<<"$errors")"
+  if [ -n "$errors" ]; then
+    echo ".agent/ check failed (role: $role):" >&2
+    echo "  ${errors//$'\n'/$'\n'  }" >&2
+    return 1
+  fi
+}
+
+# Claude Code PreToolUse hook (Bash), run on every Bash call: check before any
+# `git commit`, and exit at once otherwise. It checks the working tree, since
+# `git add -A && git commit` stages after this runs.
+hook() {
+  local in cwd
+  IFS= read -rd '' in || true
+  [[ "$in" == *commit* ]] || exit 0 # most Bash calls: no jq, no git
+  cwd="$(jq -r 'select(.tool_input.command // "" | test("(^|[;&|\\s])git(\\s+-C\\s+\\S+)?\\s+commit")) | .cwd // "."' <<<"$in")"
+  [ -n "$cwd" ] || exit 0
+  cd "$cwd" && git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+  check_features --worktree || exit 2
+}
+
+# `crew env`, from an agent's worktree: its .env again, through agent-kit's
+# scripts/env.ts, which keeps its ports and database (a merged PR may have
+# added a variable to .env.example).
+env_here() {
+  local wt; wt="$(git rev-parse --show-toplevel)"
+  [ -f "$wt/scripts/env.ts" ] || die "no scripts/env.ts in $wt"
+  node "$wt/scripts/env.ts" --force
+}
+
+# --- crew agent: the .agent/ state, compactly ------------------------------
+# Run in an agent's worktree, so a run doesn't read whole files. Projects
+# ship no agent tooling; this is agent-kit's old `pnpm agent`, moved here.
+# shellcheck disable=SC2016 # $id, $cmd and $done in these jq programs are jq's, not the shell's
+agent_cmd() {
+  local cmd="${1:-status}" id="${2:-}" note="${*:3}" top s until
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "crew agent runs in a checkout of the project"
+  cd "$top"
+  local list="$features" progress=.agent/PROGRESS.md
+  plog() { echo "$(date -u +%Y-%m-%dT%H:%MZ) | $*" >> "$progress"; }
+  save() { local tmp; tmp="$(mktemp)"; jq "$@" "$list" > "$tmp" && mv "$tmp" "$list"; }
+  known() { jq -e --arg id "$id" 'any(.[]; .id == $id)' "$list" >/dev/null || die "unknown feature id: ${id:-(none)}"; }
+  case "$cmd" in
+    status)
+      s="$(tr -d '[:space:]' < .agent/STATUS)"
+      case "$s" in DONE|BLOCKED) echo "STOP: STATUS=$s"; return 0 ;; esac
+      until="$(paused_until)"
+      if [ -n "$until" ]; then echo "STOP: paused for a model limit until $until"; return 0; fi
+      echo "STATUS: $s"
+      jq -r '
+        ([.[] | select(.passes) | .id]) as $done
+        | ([.[] | select((.passes | not) and all(.depends_on[]; . as $d | $done | index($d)))] | sort_by(.priority)) as $ready
+        | "FEATURES: \(length) total, \($done | length) pass",
+          "NEXT: \(if $ready[0] then "\($ready[0].id) \($ready[0].description)" else "none" end)",
+          "READY: \([$ready[:10][] | .id + (if .parallel_ok then "*" else "" end)] | join(" "))",
+          "RETRYING: \([.[] | select((.passes | not) and .attempts > 0) | "\(.id)(\(.attempts))"] | join(" "))"' "$list"
+      echo "HEAD: $(git log -1 --format='%h %s')"
+      echo "RECENT:"; grep -E '^[0-9]{4}-' "$progress" 2>/dev/null | tail -n 5 || true ;;
+    show) jq -e --arg id "$id" 'first(.[] | select(.id == $id))' "$list" || die "unknown feature id: ${id:-(none)}" ;;
+    pass|unpass)
+      known
+      save --arg id "$id" --arg cmd "$cmd" 'map(if .id == $id then .passes = ($cmd == "pass") else . end)'
+      plog "reviewer | $id $cmd${note:+ | $note}" ;;
+    fail)
+      known
+      save --arg id "$id" 'map(if .id == $id then .attempts += 1 else . end)'
+      s="$(jq --arg id "$id" '.[] | select(.id == $id) | .attempts' "$list")"
+      echo "ATTEMPTS: $s"
+      [ "$s" -lt 3 ] || echo REPLAN ;;
+    log) [ -n "$id" ] || die "usage: crew agent log '<role> | <ticket> | <what changed> | <what's next>'"; plog "$id${note:+ $note}" ;;
+    *) die "usage: crew agent <status|show|pass|unpass|fail|log> [args]" ;;
+  esac
+}
+
+# --- status, heartbeat, serve, remove -------------------------------------
+summary() { # one line: STATUS, passing, retrying
+  local s all
+  s="$(main_status)"
+  [ -f "$home/KICKOFF" ] || s="${s:-?} (no goal agreed yet)"
+  all="$(main_file "$features" || echo '[]')"
+  echo "STATUS ${s:-?}, $(jq -r '"\([.[] | select(.passes)] | length) of \(length) features passing, \([.[] | select((.passes | not) and .attempts > 0)] | length) retrying"' <<<"$all")"
+}
+status_one() {
+  local until blocked r st agents
+  fetch
+  ui_banner "$slug · $ghname"
+  ui_kv repo "$repo"
+  ui_kv state "$(summary)"
+  until="$(paused_until)"
+  [ -z "$until" ] || ui_kv paused "$(ui_c 33 "until $until") (model limit)"
+  blocked="$(main_file .agent/DECISIONS.md | grep -cE 'Blocked F-[0-9]+' || true)"
+  ui_kv blocked "${blocked:-0} (Blocked entries in DECISIONS.md)"
+  agents="$(terminals)"
+  st="$(jq -r --arg n "$slug-heartbeat" 'if any(.[]; .name == $n) then "running" else "off" end' <<<"$agents")"
+  ui_kv heartbeat "$(ui_state "$st"); last: $(tail -n1 "$home/heartbeat.log" 2>/dev/null || echo never)"
+  ui_kv ports "from $base (role n: web $base+10n, api +1)"
+  echo
+  local -A state
+  while IFS=$'\t' read -r r st; do state[$r]="$st"; done < <(jq -r --arg p "$slug-" '.[] | [(.name | ltrimstr($p)), .status // "starting"] | @tsv' <<<"$agents")
+  for r in "${roles[@]}"; do
+    printf '  %s %s\n' "$(ui_role "$r" 12)" "$(ui_state "${state[$r]:-not running}")"
+  done
+  if [ -f "$tokenfile" ]; then
+    printf '\n%s\n' "$(ui_accent_c "Open PRs")"
+    ghr pr list --repo "$ghname" --state open --json number,title,isDraft \
+      --jq '.[] | "  #\(.number) \(.title)\(if .isDraft then " (draft)" else "" end)"' 2>/dev/null || echo "  (couldn't list)"
+  fi
+}
+status_all() {
+  local h n=0 until st
+  until="$(paused_until)"
+  [ -z "$until" ] || ui_warn "Every crew is paused until $until (model limit)."
+  for h in $(crews); do
+    n=$((n + 1))
+    load "$h/wt-lead"
+    fetch
+    if running; then st="● $(ui_state running)"; else st="$(ui_dim '○ stopped')"; fi
+    printf '%s  %s  %s\n' "$(ui_bold "$(printf '%-20s' "$slug")")" "$st" "$(summary)"
+  done
+  [ "$n" -gt 0 ] || { ui_hint "No crews yet."; ui_hint "crew new <name> starts a project; crew start <repo> opens a crew on one."; }
+}
+
+# One heartbeat: clear the lead and send it HEARTBEAT, if it's due. Returns 1
+# once STATUS on main is DONE or BLOCKED, which ends the heartbeat terminal.
+heartbeat() {
+  local s st until head helpers
+  [ -f "$home/KICKOFF" ] || return 0
+  until="$(paused_until)"
+  if [ -n "$until" ]; then log "skip: paused until $until"; return 0; fi
+  local all; all="$(terminals)"
+  st="$(jq -r --arg n "$lead" '.[] | select(.name == $n) | .status // "starting"' <<<"$all")"
+  case "$st" in
+    idle|done) ;;
+    "") log "skip: no lead running"; return 0 ;;
+    *) log "skip: lead is $st"; return 0 ;;
+  esac
+  fetch
+  s="$(main_status)"
+  case "$s" in DONE|BLOCKED) log "stop: STATUS $s"; return 1 ;; esac
+  # Nothing to route while every crewmate is busy and main hasn't moved.
+  head="$(git -C "$home/wt-lead" rev-parse "origin/$default")"
+  helpers="$(jq -r --arg s "$slug" '[.[] | select(.name | IN($s + "-planner", $s + "-builder", $s + "-reviewer")) | .status] | join(" ")' <<<"$all")"
+  if [ "$helpers" = "working working working" ] && [ "$head" = "$(cat "$home/last-main" 2>/dev/null || true)" ]; then
+    log "skip: everyone busy, main unchanged"; return 0
+  fi
+  echo "$head" > "$home/last-main"
+  hc send "$lead" /clear >/dev/null
+  hc wait "$lead" --timeout 60 >/dev/null 2>&1 || true
+  hc send "$lead" HEARTBEAT >/dev/null
+  log "HEARTBEAT sent"
+}
+# The heartbeat pane's program: a heartbeat every 30 minutes, logged on screen.
+heartbeat_loop() {
+  log_echo=1
+  log "heartbeat for $repo: every 30 minutes, once the goal is agreed"
+  while sleep 1800; do heartbeat || break; done
+  log "heartbeat ended"
+}
+
+serve() {
+  local port="${1:?usage: crew serve <port>}"
+  [[ "$port" =~ ^[0-9]+$ ]] || die "port must be a number"
+  # One app at a time on :8443 (homenix's Rakazo has 443). tailscale needs to
+  # let you change serve: homenix sets you as its operator.
+  tailscale serve --https=8443 off >/dev/null 2>&1 || true
+  tailscale serve --bg --https=8443 "http://127.0.0.1:$port" >/dev/null || die "tailscale serve failed (are you its operator? tailscale set --operator=\$USER)"
+  echo "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):8443"
+}
+
+# Delete a stopped crew: its databases and their _e2e copies (through the
+# project's apps/api/scripts/pg-db.ts), worktrees, folder and port block. Refuses while it runs, or while a worktree holds work
+# that isn't on GitHub. The repo, its branches and PRs are left alone.
+remove() {
+  local r wt
+  ! running || die "the crew on $repo is running; crew stop $repo first"
+  for r in "${roles[@]}"; do
+    wt="$home/wt-$r"
+    [ -d "$wt" ] || continue
+    [ -z "$(git -C "$wt" status --porcelain)" ] || die "$wt has uncommitted changes"
+    [ -z "$(git -C "$wt" rev-list HEAD --not --remotes)" ] || die "$wt has commits that aren't pushed"
+  done
+  ports_down
+  for r in "${roles[@]}"; do
+    wt="$home/wt-$r"
+    [ -d "$wt" ] || continue
+    # A database exists only once the dev script ran, which needs installed
+    # dependencies; pg-db.ts needs them too.
+    if [ -f "$wt/apps/api/scripts/pg-db.ts" ]; then
+      if [ -d "$wt/node_modules" ]; then node "$wt/apps/api/scripts/pg-db.ts" --drop
+      else ui_warn "left $wt's database, if it has one: pg-db.ts needs installed dependencies"; fi
+    fi
+    git -C "$repo" worktree remove --force "$wt"
+  done
+  rm -rf "$home"
+  sed -i "/^$slug /d" "$cfg/ports"
+  ui_ok "Crew removed from $repo: databases, worktrees and port block deleted."
+  ui_hint "The repo, its branches and PRs are untouched."
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  new) new_project "$@" ;;
+  start) load "${1:-.}"; open_crew start ;;
+  resume) load "${1:?usage: crew resume <repo>}"; open_crew resume ;;
+  stop)
+    load "${1:?usage: crew stop <repo>}"
+    end_terminals
+    ports_down
+    log "crew stop"
+    ui_ok "Crew stopped on $repo."
+    ui_hint "Its databases, worktrees, KICKOFF, ports and PRs are kept; crew resume $repo carries on." ;;
+  remove) load "${1:?usage: crew remove <repo>}"; remove ;;
+  status) if [ -n "${1:-}" ]; then load "$1"; status_one; else status_all; fi ;;
+  pause) pause "$@" ;;
+  env) env_here ;;
+  agent) agent_cmd "$@" ;;
+  heartbeat) load "${1:?}"; heartbeat || true ;;
+  heartbeat-loop) load "${1:?}"; heartbeat_loop ;;
+  serve) serve "$@" ;;
+  check-features) check_features "$@" ;;
+  hook) hook ;;
+  ""|-h|--help|help) usage ;;
+  *) die "unknown command: $cmd (try crew help)" ;;
+esac
