@@ -100,6 +100,10 @@ let
         permissions = crewPermissions // {
           allow = crewPermissions.allow ++ (crewExtraAllow.${r} or [ ]);
         };
+        # Playwright's ldd check before a launch can't see nix-ld's libraries
+        # on NixOS, so it fails although the browser runs (homenix also sets
+        # this system-wide, but crew terminals don't read the login env).
+        env.PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1";
         # Checks feature_list.json before every `git commit`, and refuses a push
         # to main or a force push (see `crew hook`).
         hooks.PreToolUse = [
