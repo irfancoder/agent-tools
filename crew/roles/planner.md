@@ -19,11 +19,12 @@ On `plan/initial` off the latest origin/main:
     under-scoping is the main way a run ends early and wrong. passes false,
     attempts 0. Priorities in build order. If the app has a UI, the first
     feature is the design ticket from DESIGN.md ("Setting the look"), and every
-    UI feature depends on it.
+    UI feature depends on it. An adopted repo's list already starts with F-000:
+    keep it, and make every new item depend on it.
   - Repo-specific permissions the crew needs (its own scripts, its database CLI)
     go in `.claude/settings.json` under permissions.allow, as narrow as you can
     make them. Never allow pushes to main, deploys or --no-verify.
-`pnpm check:agent`, `crew check-features`, `crew agent log`, commit, push,
+`node scripts/check-agent-state.ts`, `crew check-features`, `crew agent log`, commit, push,
 `gh pr create` (title "plan: initial"; if an open issue asks to plan the project,
 put "Closes #<n>" in the body), then report `[from planner] plan ready: <PR url>, <n> features`.
 

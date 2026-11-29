@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # crew: a self-driving Claude Code team (lead, planner, builder, reviewer) for
-# agent-kit projects, as hc terminals in the Herdr app: each crew gets a space
+# repos in agent-kit's layout (scaffolded, or brought in with crew adopt), as
+# hc terminals in the Herdr app: each crew gets a space
 # of its own there. Several crews can run at once, one per repo. Started from
 # a terminal in the app, on the machine that has the repo.
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
 # CREW_ROLES and CREW_SETTINGS.)
 ui_name=crew ui_accent="214 208 202 196"
 usage() {
-  ui_help "a self-driving agent team for agent-kit projects" <<'USAGE'
+  ui_help "a self-driving agent team for repos in agent-kit's layout" <<'USAGE'
 # Get going
   crew new <name> [options]  a new agent-kit project: scaffold it, put it on GitHub,
                              save its token and protect main if GitHub allows, ready for crew start
+  crew adopt [<repo>]        an existing repo: agent-kit adds its layout in a PR, and crew
+                             saves its token and protects main; merge the PR, then crew start
   crew start [<repo>]        open a crew on a repo (default: the current one), with no goal yet:
                              open its space in the Herdr app and agree the goal with the lead;
                              the first time, it asks for the crew's token and protects main
@@ -30,6 +33,9 @@ usage() {
   crew serve <port>          put a local port on the tailnet at https://<host>:8443
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
   crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
+
+# crew adopt options
+  --title <title> --brief-file <path|->   go to agent-kit adopt
 
 # crew new options
   --dir <path>               where the project goes (default ~/workspace/<name>)
@@ -88,8 +94,28 @@ log() { # to heartbeat.log, and on screen in the heartbeat pane
   [ -z "${log_echo:-}" ] || echo "$line"
 }
 fetch() { git -C "$home/wt-lead" fetch --quiet origin "$default" 2>/dev/null || true; }
-main_file() { git -C "$home/wt-lead" show "origin/$default:$1" 2>/dev/null; }
+main_file() { git -C "$repo" show "origin/$default:$1" 2>/dev/null; } # after a fetch
 main_status() { main_file .agent/STATUS | tr -d '[:space:]' || true; }
+# Whether origin's default branch has what crew needs from agent-kit's layout
+# (fetch first). Scaffolded projects have it from the start; an existing repo
+# once its `crew adopt` PR is merged.
+kit_ready() {
+  local f
+  for f in .agent/feature_list.schema.json scripts/check-agent-state.ts scripts/env.ts; do
+    main_file "$f" >/dev/null || return 1
+  done
+}
+# How the repo got agent-kit's layout, for the agents' prompts: an adopted repo
+# has agent-kit's rules appended to its own AGENTS.md.
+layout() {
+  if [[ "$(main_file AGENTS.md || true)" == *'<!-- agent-kit:begin'* ]]; then
+    echo "adopted (agent-kit adopt): an existing repo, not agent-kit's stack; see The repo's rules"
+  else
+    echo "scaffolded by agent-kit: its stack, e2e suite and design files are in place"
+  fi
+}
+# agent-kit, the newest v0.x release (agent-kit --help, agent-kit adopt --help).
+agent_kit() { pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$@"; }
 crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
 port_of() { # port_of <role> web|api
   local i; for i in "${!roles[@]}"; do [ "${roles[i]}" = "$1" ] && break; done
@@ -151,6 +177,7 @@ prompt_for() {
   the repo          $repo, on GitHub as $ghname, default branch $default. Never touch it.
   agent names       lead $slug-lead, planner $slug-planner, builder $slug-builder, reviewer $slug-reviewer
   crew              $slug (every crewmate's terminal has the hc label crew=$slug)
+  layout            $crew_layout
 FACTS
 }
 # Every agent gets the same environment, plus its own role. The token reaches
@@ -191,12 +218,9 @@ open_crew() { # open_crew start|resume
   ensure_ready "crew $how $repo"
 
   git -C "$repo" fetch --quiet origin
+  kit_ready || die "$ghname isn't in agent-kit's layout yet (no scripts/env.ts and .agent/ checks on $default). For an existing repo: crew adopt $repo, merge its PR, then crew start."
   for r in "${roles[@]}"; do
     [ -d "$home/wt-$r" ] || git -C "$repo" worktree add --quiet --detach "$home/wt-$r" "origin/$default"
-  done
-  local f
-  for f in .agent/feature_list.schema.json scripts/check-agent-state.ts scripts/env.ts; do
-    main_file "$f" >/dev/null || die "$ghname isn't an agent-kit project (no $f on $default). Scaffold it with agent-kit first."
   done
   # A start is a new goal; a resume carries on with the agreed one.
   [ "$how" = resume ] || rm -f "$home/KICKOFF"
@@ -205,6 +229,7 @@ open_crew() { # open_crew start|resume
   for r in "${roles[@]}"; do write_env "$r" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || die "scripts/env.ts failed in a worktree of $home"; done
   ui_ok "worktrees, .env files and ports from $base"
+  crew_layout="$(layout)"
   for r in "${roles[@]}"; do prompt_for "$r" > "$home/prompt-$r.md"; done
 
   # Models: the defaults and this machine's file; a resume keeps the ones
@@ -333,7 +358,7 @@ new_project() {
     [ ! -e "$dir" ] || [ -z "$(ls -A "$dir")" ] \
       || die "$dir exists but isn't on GitHub yet; finish it with agent-kit, or move it away and run crew new again"
     ui_step "agent-kit scaffolds $dir and puts it on GitHub"
-    pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$dir" --name "$name" --github "${kit[@]}" \
+    agent_kit "$dir" --name "$name" --github "${kit[@]}" \
       || die "agent-kit stopped (see above); fix that and run crew new $name again"
     [ "$check" = 0 ] || return 0
     ui_ok "$dir scaffolded and pushed"
@@ -655,9 +680,65 @@ start_args() {
   done
 }
 
+# --- crew adopt: an existing repo --------------------------------------------
+# agent-kit adds its layout on the branch agent-kit/adopt and opens the PR, in a
+# worktree in the crew folder, so the repo's own checkout stays where it is.
+# crew adds what only a crew needs (ensure_ready). The crew starts once the PR
+# is merged, and its first feature, F-000, finishes what agent-kit couldn't.
+# Each step is skipped when it's done, so running it again picks up where it stopped.
+adopt_repo() {
+  local target="" kit=() branch=agent-kit/adopt wt out pr=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --title|--brief-file) kit+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+      --title=*|--brief-file=*) kit+=("$1"); shift ;;
+      -*) die "unknown option $1 (crew help)" ;;
+      *) [ -z "$target" ] || die "crew adopt takes one repo (got $target and $1)"; target="$1"; shift ;;
+    esac
+  done
+  load "${target:-.}"
+  gh auth status >/dev/null 2>&1 || die "gh isn't signed in: run gh auth login first (agent-kit opens the PR with it)"
+  ui_banner "adopt · $(basename "$repo") · $ghname"
+
+  # 1. agent-kit's layout, in a PR.
+  git -C "$repo" fetch --quiet origin
+  if kit_ready; then
+    ui_ok "$default already has agent-kit's layout"
+  else
+    wt="$home/adopt"
+    mkdir -p "$home"
+    if [ ! -d "$wt" ]; then
+      if git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+        git -C "$repo" worktree add --quiet "$wt" "$branch"
+      elif git -C "$repo" rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+        git -C "$repo" worktree add --quiet -b "$branch" "$wt" "origin/$branch"
+      else
+        git -C "$repo" worktree add --quiet --no-track -b "$branch" "$wt" "origin/$default"
+      fi
+    fi
+    ui_step "agent-kit adds its layout on $branch and opens the PR"
+    out="$(agent_kit adopt "$wt" --pr "${kit[@]}" | tee /dev/stderr)" \
+      || die "agent-kit stopped (see above); fix that and run crew adopt $repo again"
+    pr="$(sed -n 's/^PROJECT_PR=//p' <<<"$out")"
+    git -C "$repo" worktree remove "$wt"
+    ui_ok "agent-kit's layout is in ${pr:-a PR on $branch}"
+  fi
+  ensure_ready "crew adopt $repo"
+
+  # 2. Ready, once the PR is merged.
+  if [ -n "$pr" ]; then
+    ui_done "$(basename "$repo") is ready for a crew once its PR is merged."
+    ui_hint "review and merge $pr, then: crew start $repo"
+  else
+    ui_done "$(basename "$repo") is ready for a crew."
+    ui_hint "crew start $repo"
+  fi
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   new) new_project "$@" ;;
+  adopt) adopt_repo "$@" ;;
   start) start_args "$@"; load "${target:-.}"; open_crew start ;;
   resume) start_args "$@"; load "${target:?usage: crew resume <repo>}"; open_crew resume ;;
   stop)

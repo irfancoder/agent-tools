@@ -72,7 +72,8 @@ let
         ++ map (s: "hc ${s}") [ "send" "ls" "get" "read" "wait" ]
         ++ [
           "crew check-features" "crew status" "crew pause" "crew env" "crew agent"
-          "pnpm" "npx" "node" "./.agent/init.sh" ".agent/init.sh"
+          # npm, yarn and bun for adopted repos that use them; they can run anything, as pnpm can.
+          "pnpm" "npx" "npm" "yarn" "bun" "node" "./.agent/init.sh" ".agent/init.sh"
           "cd" "ls" "cat" "head" "tail" "wc" "grep" "rg" "find" "jq" "mkdir" "cp" "mv" "echo"
           "date" "test" "sort" "diff" "chmod +x" "pwd"
         ]
