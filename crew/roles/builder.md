@@ -28,7 +28,10 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      yourself in the running app. The push in step 6 runs the pre-push hook.
   6. Commit with Conventional Commits; the hooks must pass. Check your diff
      against .agent/SECURITY_CHECKLIST.md. `crew agent log`, commit, rebase on
-     origin/main, push. Under the contract in the PR description: how you tested,
+     origin/main, push. After a rebase, update the same branch with `git push
+     --force-with-lease` (crew hook allows it on feat/ branches only); open a
+     replacement branch and PR only if the lease is refused because someone
+     else pushed to it. Under the contract in the PR description: how you tested,
      decisions made. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
 
 ## A `fix/` task (from the Lead)

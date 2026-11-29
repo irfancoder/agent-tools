@@ -485,14 +485,16 @@ check_features() {
 # It runs in hook's subshell, so a refusal exits.
 refuse() { echo "refused: $1; $main only changes through a merged pull request" >&2; exit 1; }
 check_push() { # check_push <the words after `git push`>
-  local main cur remote="" a dest
-  local -a specs=()
+  local main cur remote="" a dest lease=""
+  local -a specs=() dests=()
   main="${CREW_DEFAULT:-$(default_branch .)}"
   cur="$(git symbolic-ref --short -q HEAD || true)"
   while [ $# -gt 0 ]; do
     a="$1"; shift
     case "$a" in
-      --force | --force-with-lease* | --force-if-includes | --mirror | --all | --branches) refuse "git push $a" ;;
+      # A lease (after a rebase) is allowed for feat/ branches only; see below.
+      --force-with-lease | --force-with-lease=* | --force-if-includes) lease="$a" ;;
+      --force | --mirror | --all | --branches) refuse "git push $a" ;;
       -o | --push-option | --repo | --receive-pack | --exec) shift ;;
       --*) ;;
       -*f*) refuse "git push $a (a force push)" ;;
@@ -504,6 +506,7 @@ check_push() { # check_push <the words after `git push`>
     [ "$cur" != "$main" ] || refuse "a push of $main"
     a="$(git config "branch.$cur.merge" 2>/dev/null || true)"
     [ "${a#refs/heads/}" != "$main" ] || refuse "a push of $cur, whose upstream is $main"
+    a="${a#refs/heads/}"; dests+=("${a:-$cur}")
   fi
   for a in "${specs[@]}"; do
     [[ "$a" != +* ]] || refuse "git push $a (a + refspec is a force push)"
@@ -512,6 +515,11 @@ check_push() { # check_push <the words after `git push`>
     dest="${dest#refs/heads/}"
     [ -n "$dest" ] || refuse "git push $a (it pushes every matching branch)"
     [ "$dest" != "$main" ] || refuse "a push to $main"
+    dests+=("$dest")
+  done
+  [ -n "$lease" ] || return 0
+  for dest in "${dests[@]}"; do
+    [[ "$dest" == feat/* ]] || refuse "git push $lease to $dest (a lease is only for your own feat/ branch, after a rebase)"
   done
 }
 

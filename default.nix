@@ -85,7 +85,8 @@ let
         ++ lib.concatMap (flag: map (host: "curl ${flag}http://${host}") [ "localhost" "127.0.0.1" ]) [ "" "-s " ]
       );
     deny = [
-      "Bash(git push --force:*)" "Bash(git push -f:*)" "Bash(git push origin main:*)"
+      # Not --force-with-lease, which crew hook allows on a feat/ branch.
+      "Bash(git push --force)" "Bash(git push --force *)" "Bash(git push -f:*)" "Bash(git push origin main:*)"
       "Bash(git push origin HEAD:main:*)" "Bash(*--no-verify*)"
       "Bash(gh api:*)" "Bash(gh repo:*)" "Bash(gh secret:*)" "Bash(gh auth:*)" "Bash(sudo:*)"
       "Bash(hc run:*)" "Bash(hc kill:*)" "Bash(hc rm:*)" "Bash(hc server:*)"
