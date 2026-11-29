@@ -53,6 +53,8 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        The design ticket comes before any UI feature (see DESIGN.md).
        `[from lead] BUILD <id>`.
      - The Reviewer is idle and a `plan/`, `lead/` or `fix/` PR is open -> `[from lead] MERGE <PR url>`.
+     - A `main e2e RED` report from the Reviewer -> the Builder, first: a `fix/`
+       task naming the failing tests and the suspect commits.
   3. Health: if origin/main has no new commits for 2 hours (`git log --since="2
      hours ago" origin/main`) and no PR changed in that time while work remains,
      or the same failure shows up 3 times, find the cause (environment, flaky

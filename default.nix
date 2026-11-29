@@ -60,6 +60,9 @@ let
   crewPermissions = {
     allow =
       [ "Read" "Edit" "Write" "Glob" "Grep" "WebSearch" "WebFetch" "Task" "Agent" "TodoWrite" ]
+      # The skills the roles run: the reviewer's /code-review, and /impeccable
+      # for design work and design reviews.
+      ++ lib.concatMap (k: [ "Skill(${k})" "Skill(${k} *)" ]) [ "code-review" "impeccable" ]
       ++ map (c: "Bash(${c}:*)") (
         map (s: "git ${s}") [
           "status" "diff" "log" "show" "fetch" "switch" "checkout" "branch" "rev-parse" "add" "ls-tree" "worktree list"
