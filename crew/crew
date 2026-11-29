@@ -10,10 +10,11 @@ usage() {
   ui_help "a self-driving agent team for agent-kit projects" <<'USAGE'
 # Get going
   crew new <name> [options]  a new agent-kit project: scaffold it, put it on GitHub,
-                             protect main and save its token, ready for crew start
+                             save its token and protect main if GitHub allows, ready for crew start
   crew start [<repo>]        open a crew on a repo (default: the current one), with no goal yet:
                              open its space in the Herdr app and agree the goal with the lead;
-                             the first time, it protects main and asks for the crew's token
+                             the first time, it asks for the crew's token and protects main
+                             if GitHub allows (a private repo needs a paid plan)
 
 # Run it
   crew status [<repo>]       one crew in detail, or every crew in one line each
@@ -28,7 +29,7 @@ usage() {
   crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
   crew serve <port>          put a local port on the tailnet at https://<host>:8443
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
-  crew hook                  Claude Code PreToolUse hook: the check before `git commit`
+  crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
 
 # crew new options
   --dir <path>               where the project goes (default ~/workspace/<name>)
@@ -167,7 +168,7 @@ write_launchers() {
       umask 077
       exec > "$home/launch-$r"
       printf '#!/usr/bin/env bash\n'
-      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_ROLE "$r" \
+      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_ROLE "$r" CREW_DEFAULT "$default" \
         GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
       k=0
       for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
@@ -244,7 +245,7 @@ open_crew() { # open_crew start|resume
   fi
 }
 
-# --- ready for a crew: its own token and a protected main -----------------
+# --- ready for a crew: its own token, and main protected if GitHub allows --
 # For any repo: crew new runs it on the new project, crew start and resume
 # before they open anything. Each half is a quick check once it's done.
 ensure_ready() { # ensure_ready <the command to run again>
@@ -272,21 +273,27 @@ ensure_ready() { # ensure_ready <the command to run again>
     ui_ok "token saved to $tokenfile"
   fi
 
-  # 2. main takes pull requests only: no direct or force pushes, for admins too,
-  # and 0 approvals (the crew is one GitHub user). Set with your own gh login:
-  # you own the repo, and the crew's token can't change its settings.
+  # 2. Where GitHub allows it, main takes pull requests only: no direct or
+  # force pushes, for admins too, and 0 approvals (the crew is one GitHub
+  # user). Set with your own gh login: you own the repo, and the crew's token
+  # can't change its settings. It's optional: a private repo on GitHub's Free
+  # plan can't be protected, so the crew starts anyway, with the guard in
+  # `crew hook` refusing pushes to main.
+  local why
   if [ "$(ghr api "repos/$ghname/branches/$default" --jq .protected 2>/dev/null)" = true ]; then
-    ui_ok "$default is protected"
-  else
-    gh auth status >/dev/null 2>&1 || die "$default isn't protected on $ghname, and protecting it needs your own gh login: gh auth login, then $rerun again"
-    gh api -X PUT "repos/$ghname/branches/$default/protection" --input - >/dev/null <<'JSON' \
-      || die "couldn't protect $default on $ghname (for a private repo GitHub needs a paid plan). Protect it by hand, then run $rerun again"
+    ui_ok "$default is protected"; return
+  elif ! gh auth status >/dev/null 2>&1; then
+    why="protecting it needs your own gh login: gh auth login"
+  elif why="$(gh api -X PUT "repos/$ghname/branches/$default/protection" --input - 2>&1 >/dev/null <<'JSON'
 {"required_status_checks": null, "enforce_admins": true,
  "required_pull_request_reviews": {"required_approving_review_count": 0},
  "restrictions": null, "allow_force_pushes": false, "allow_deletions": false}
 JSON
-    ui_ok "$default protected: pull requests only, 0 approvals"
+  )"; then
+    ui_ok "$default protected: pull requests only, 0 approvals"; return
   fi
+  # GitHub's own reason; for a private repo on the Free plan, it asks for a paid plan
+  ui_warn "$default isn't protected on $ghname (${why//$'\n'/ }); going on without it"
 }
 
 # --- crew new: a project from nothing ----------------------------------------
@@ -398,17 +405,63 @@ check_features() {
   fi
 }
 
-# Claude Code PreToolUse hook (Bash), run on every Bash call: check before any
-# `git commit`, and exit at once otherwise. It checks the working tree, since
-# `git add -A && git commit` stages after this runs.
+# A push that would change main, or rewrite or mass-push branches, is
+# refused: main only changes through a merged pull request. It's the guard
+# that's left when GitHub can't protect main (see ensure_ready), and a
+# seatbelt, not a boundary: it reads the words, not what git will do.
+# It runs in hook's subshell, so a refusal exits.
+refuse() { echo "refused: $1; $main only changes through a merged pull request" >&2; exit 1; }
+check_push() { # check_push <the words after `git push`>
+  local main cur remote="" a dest
+  local -a specs=()
+  main="${CREW_DEFAULT:-$(default_branch .)}"
+  cur="$(git symbolic-ref --short -q HEAD || true)"
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in
+      --force | --force-with-lease* | --force-if-includes | --mirror | --all | --branches) refuse "git push $a" ;;
+      -o | --push-option | --repo | --receive-pack | --exec) shift ;;
+      --*) ;;
+      -*f*) refuse "git push $a (a force push)" ;;
+      -*) ;;
+      *) if [ -z "$remote" ]; then remote="$a"; else specs+=("$a"); fi ;;
+    esac
+  done
+  if [ ${#specs[@]} -eq 0 ]; then # git pushes the current branch, to its upstream
+    [ "$cur" != "$main" ] || refuse "a push of $main"
+    a="$(git config "branch.$cur.merge" 2>/dev/null || true)"
+    [ "${a#refs/heads/}" != "$main" ] || refuse "a push of $cur, whose upstream is $main"
+  fi
+  for a in "${specs[@]}"; do
+    [[ "$a" != +* ]] || refuse "git push $a (a + refspec is a force push)"
+    dest="${a##*:}"
+    [ "$dest" != HEAD ] && [ "$dest" != @ ] || dest="$cur"
+    dest="${dest#refs/heads/}"
+    [ -n "$dest" ] || refuse "git push $a (it pushes every matching branch)"
+    [ "$dest" != "$main" ] || refuse "a push to $main"
+  done
+}
+
+# Claude Code PreToolUse hook (Bash), run on every Bash call: check each
+# `git commit` and `git push` in it, and exit at once otherwise. A commit is
+# checked against the working tree, since `git add -A && git commit` stages
+# after this runs. Exit 2 blocks the call.
 hook() {
-  local in cwd
+  local in cwd cmd seg dir i
+  local -a w
   IFS= read -rd '' in || true
-  [[ "$in" == *commit* ]] || exit 0 # most Bash calls: no jq, no git
-  cwd="$(jq -r 'select(.tool_input.command // "" | test("(^|[;&|\\s])git(\\s+-C\\s+\\S+)?\\s+commit")) | .cwd // "."' <<<"$in")"
-  [ -n "$cwd" ] || exit 0
-  cd "$cwd" && git rev-parse --git-dir >/dev/null 2>&1 || exit 0
-  check_features --worktree || exit 2
+  [[ "$in" == *commit* || "$in" == *push* ]] || exit 0 # most Bash calls: no jq, no git
+  { IFS= read -r cwd; IFS= read -rd '' cmd || true; } < <(jq -r '.cwd // ".", .tool_input.command // ""' <<<"$in")
+  while IFS= read -r seg; do
+    read -ra w <<<"$seg"
+    [ "${w[0]:-}" = git ] || continue
+    dir=. i=1
+    if [ "${w[1]:-}" = -C ]; then dir="${w[2]:-.}" i=3; fi
+    case "${w[i]:-}" in commit | push) ;; *) continue ;; esac
+    ( cd "$cwd" && cd "$dir" && git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+      if [ "${w[i]}" = commit ]; then check_features --worktree; else check_push "${w[@]:i+1}"; fi
+    ) || exit 2
+  done <<<"${cmd//[;&|]/$'\n'}"
 }
 
 # `crew env`, from an agent's worktree: its .env again, through agent-kit's

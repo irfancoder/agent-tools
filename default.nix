@@ -54,7 +54,9 @@ let
   # Managed settings (homenix's claude-code.nix) still apply on top. These
   # rules keep agents on the expected path and stop accidents; they aren't a
   # security boundary (node or pnpm can run anything). The boundary is the
-  # repo-scoped token plus branch protection, which `crew start` checks.
+  # repo-scoped token, plus branch protection where GitHub allows it (a
+  # private repo needs a paid plan), which `crew start` sets up if it can.
+  # The push rules in deny are a fast path: `crew hook` is the push guard.
   crewPermissions = {
     allow =
       [ "Read" "Edit" "Write" "Glob" "Grep" "WebSearch" "WebFetch" "Task" "Agent" "TodoWrite" ]
@@ -95,7 +97,8 @@ let
         permissions = crewPermissions // {
           allow = crewPermissions.allow ++ (crewExtraAllow.${r} or [ ]);
         };
-        # Checks feature_list.json before every `git commit` (see `crew hook`).
+        # Checks feature_list.json before every `git commit`, and refuses a push
+        # to main or a force push (see `crew hook`).
         hooks.PreToolUse = [
           { matcher = "Bash"; hooks = [ { type = "command"; command = "crew hook"; } ]; }
         ];
