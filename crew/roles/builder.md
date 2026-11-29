@@ -22,8 +22,10 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      change: `packages/contracts` first; /openapi.json must show it. New env var:
      the env schema and .env.example. Use subagents only to read, never for edits.
   5. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's
-     e2e rules (they say when to tag it `@smoke`). Run the feature's e2e tests
-     (`pnpm e2e <file>`), and walk the steps yourself in the running app. The push in step 6 runs the pre-push hook.
+     e2e rules (they say when to tag it `@smoke`). Run only your feature's e2e
+     test files and any you changed (`pnpm e2e <file>...`), never the whole
+     suite (`pnpm e2e` with no file): the Reviewer runs that. Walk the steps
+     yourself in the running app. The push in step 6 runs the pre-push hook.
   6. Commit with Conventional Commits; the hooks must pass. Check your diff
      against .agent/SECURITY_CHECKLIST.md. `crew agent log`, commit, rebase on
      origin/main, push. Under the contract in the PR description: how you tested,
