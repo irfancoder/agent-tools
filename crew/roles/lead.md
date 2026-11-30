@@ -57,14 +57,25 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        it goes to the Builder as usual. After 2 re-plans, block it
        instead (a `lead/` PR appending "Blocked <id>: what was tried; why it
        failed; the decision needed from the owner" to DECISIONS.md) and close its PR.
-     - The Builder is idle and has no open draft PR, or its only one is
-       waiting on a question -> the first ready feature that isn't blocked or
-       waiting on a question, and doesn't depend on one that is: `NEXT` in `crew agent status`, or the next in READY.
-       The design ticket comes before any UI feature (see DESIGN.md).
-       `[from lead] BUILD <id>`.
+     - The Builder is idle -> the first of these that applies. Fixes come
+       before new work, so a failed review never waits behind a whole new
+       feature:
+       a. A `main e2e RED` report from the Reviewer that no `fix/` PR answers
+          yet -> a `fix/` task naming the failing tests and the suspect commits.
+       b. A failed review: a draft `feat/` PR whose feature is in RETRYING in
+          `crew agent status`, and isn't blocked, waiting on a question or due
+          a re-plan -> `[from lead] BUILD <id>` (the Builder carries on with its
+          PR). Several: the one whose PR was updated longest ago
+          (`updatedAt`).
+       c. A new feature, but only while fewer than 2 `feat/` PRs are open
+          (ready for review, or failed and waiting; one waiting on a question
+          doesn't count) -> the first ready feature that isn't blocked or
+          waiting on a question, and doesn't depend on one that is: `NEXT` in
+          `crew agent status`, or the next in READY. The design ticket comes
+          before any UI feature (see DESIGN.md). `[from lead] BUILD <id>`.
+          At 2 or more, leave the Builder idle: the Reviewer catches up
+          first, and more open PRs only means more rebasing and conflicts.
      - The Reviewer is idle and a `plan/`, `lead/` or `fix/` PR is open -> `[from lead] MERGE <PR url>`.
-     - A `main e2e RED` report from the Reviewer -> the Builder, first: a `fix/`
-       task naming the failing tests and the suspect commits.
   4. Health: if origin/main has no new commits for 2 hours (`git log --since="2
      hours ago" origin/main`) and no PR changed in that time while work remains
      (work waiting on the owner's answer doesn't count),
@@ -73,7 +84,9 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
   5. If no feature is left to build, review or re-plan, run the DONE check below.
 
 Between heartbeats, crewmates report to you. Route on a report the same way as
-step 3, for that one crewmate, then end your turn.
+step 3, for that one crewmate, then end your turn. A Reviewer's FAIL or PASS
+report, or a `main e2e RED`, also routes the Builder if it's idle: a FAIL is
+fix work for it, and a merge may take the open `feat/` PRs under the limit.
 
 ## Questions for the owner
 
