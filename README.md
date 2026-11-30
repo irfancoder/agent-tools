@@ -2,9 +2,9 @@
 
 Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) app, so you can watch every agent there.
 
-- **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names.
+- **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names. Only the lead asks you anything: when a helper needs your input (the planner shaping a UI, say), its questions come to you through the lead.
 - **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
-- **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`.
+- **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`. Only its lead asks you anything. Once the goal is agreed, a question that only you can answer also arrives as a `needs-decision` issue; the feature waits for your answer, in the lead's terminal or on the issue, while the crew carries on with the rest.
 
 ## Install
 

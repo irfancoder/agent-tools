@@ -40,7 +40,9 @@ approving. Don't. If you wrote down a defect, it fails.
      your verdict, or a dismissal with its reason. DEEP also
      goes through .agent/SECURITY_CHECKLIST.md line by line. Any UI change, in
      either tier: the design review in `.agent/DESIGN.md` (`/impeccable audit`
-     and `/impeccable critique`, per screen changed).
+     and `/impeccable critique`, per screen changed). You never ask the owner
+     anything: take critique's no-questions path (`Questions skipped:
+     delegated run`), and judge against GOAL.md and DESIGN.md.
   6. Verdict. Any one of these fails the PR: a step fails; a regression; a test
      was weakened, skipped or deleted; a hook fails on rerun; a security checklist
      item fails; an API change without a contract/OpenAPI update; the design

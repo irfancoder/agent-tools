@@ -73,7 +73,8 @@ start_team() {
   # In this terminal's space in the app (a space of its own if it has none):
   # the lead in one tab, the helpers side by side in another, in the order
   # they're started. One Claude Code per role; read-only roles can't use the
-  # edit tools. The helpers are the lead's children: `hc wait --children`
+  # edit tools, and only the lead can ask the user (the helpers send it their
+  # questions). The helpers are the lead's children: `hc wait --children`
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
@@ -84,11 +85,11 @@ start_team() {
   }
   lead="$(spawn lead lead --no-parent)"
   ui_ready lead lead "${models[lead]}" || die "the lead didn't start; see it in the app"
-  spawn planner helpers "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
+  spawn planner helpers "--parent=$lead" --disallowedTools Edit NotebookEdit AskUserQuestion >/dev/null
   ui_ready planner planner "${models[planner]}" || die "the planner didn't start; see the helpers' tab"
-  spawn builder helpers "--parent=$lead" >/dev/null
+  spawn builder helpers "--parent=$lead" --disallowedTools AskUserQuestion >/dev/null
   ui_ready builder builder "${models[builder]}" || die "the builder didn't start; see the helpers' tab"
-  spawn reviewer helpers "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
+  spawn reviewer helpers "--parent=$lead" --disallowedTools Edit NotebookEdit AskUserQuestion >/dev/null
   ui_ready reviewer reviewer "${models[reviewer]}" || die "the reviewer didn't start; see the helpers' tab"
 
   hc send lead "Mode: $mode. Repo: $repo. Default branch: $default. Branch prefix: $prefix. Cycle folders go in: $home/.agent-cycles/. Your helpers: planner, builder, reviewer, all on standby in the helpers' tab. Wait for the user: a ticket pasted here, or a goal to agree in chat." >/dev/null

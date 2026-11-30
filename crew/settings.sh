@@ -41,9 +41,12 @@ with curl http://localhost http://127.0.0.1
 with "curl -s" http://localhost http://127.0.0.1
 for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 
+# Only the lead asks the owner anything; the others send it their questions
+# (see "Questions for the owner" in the preamble).
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
-  lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done ;;
+  lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
+    allow+=(AskUserQuestion) ;;
   builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
   reviewer) allow+=("Bash(gh pr merge:*)") ;;
   planner) ;;
@@ -58,6 +61,7 @@ deny=(
   "Bash(hc run:*)" "Bash(hc kill:*)" "Bash(hc rm:*)" "Bash(hc server:*)"
   "Read(~/.config/crew/**)" "Read(./.env)" "Read(./.env.*)"
 )
+[ "$role" = lead ] || deny+=(AskUserQuestion)
 
 # Playwright's ldd check before a launch can't see nix-ld's libraries on
 # NixOS, so it fails although the browser runs (homenix also sets this
