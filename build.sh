@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build.sh: assembles the agent tools into <out>, the one build that Nix
-# (default.nix) and Homebrew (packaging/homebrew) both run. Each tool is its
+# (default.nix) and Homebrew (irfancoder/homebrew-tools) both run. Each tool is its
 # script with lib.sh in front of it, in <out>/bin, and its data in
 # <out>/share/agent-tools:
 #   herdr-wt   (no data)

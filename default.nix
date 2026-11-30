@@ -1,15 +1,15 @@
 # team, crew and herdr-wt: Claude Code agent teams as herdr-core (hc)
-# terminals, so every agent shows in the Herdr app. The same package builds for
-# NixOS (homenix: modules/agent-team.nix) and macOS (`nix profile install
-# .#agent-tools`, or just .#team), and Homebrew builds team from the same
-# build.sh (packaging/homebrew). Both only run from a terminal in the Herdr app.
+# terminals, so every agent shows in the Herdr app. Built for NixOS (homenix
+# imports this file) and macOS (this repo's flake: #agent-tools, or just #team).
+# Homebrew builds team from the same build.sh (irfancoder/homebrew-tools). They
+# only run from a terminal in the Herdr app.
 #   team   a lead plus planner, builder and reviewer; you paste a ticket into
 #          the lead (human in the loop). Roles in ./roles.
 #   crew   a self-driving lead, planner, builder and reviewer on an agent-kit
 #          project: you agree a goal with the lead and it runs to DONE or
 #          BLOCKED on its own, woken by a heartbeat. Roles in ./crew/roles.
 # From the machine, not this package: hc (installed by the Herdr app), claude,
-# pnpm (crew new) and tailscale (crew serve). See README, "Agent team" and "Crew".
+# pnpm (crew new) and tailscale (crew serve). See README.md.
 {
   lib,
   stdenvNoCC,
@@ -32,7 +32,7 @@ let
   # with lib.sh in front, its data (role prompts, crew's settings, from
   # crew/settings.sh) in share/agent-tools, and runtimeInputs first on PATH.
   # files: what the tool is built from, beyond build.sh and lib.sh, so a change
-  # to one tool (or to packaging/) doesn't rebuild the others.
+  # to one tool (or to the docs) doesn't rebuild the others.
   mkTool = name: files: runtimeInputs:
     stdenvNoCC.mkDerivation {
       pname = name;

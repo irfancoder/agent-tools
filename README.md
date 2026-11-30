@@ -1,0 +1,49 @@
+# agent-tools
+
+Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) app, so you can watch every agent there.
+
+- **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names.
+- **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
+- **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. It's only packaged for Nix. See `crew help`.
+
+## Install
+
+On a Mac with Homebrew (`team` and `herdr-wt`):
+
+```bash
+brew install irfancoder/tools/team
+```
+
+With Nix, any of them:
+
+```bash
+nix profile add github:irfancoder/agent-tools#team
+```
+
+## Before the first run
+
+1. Install the Herdr app and add this machine in it. That installs herdr-core (`hc`).
+2. Install [Claude Code](https://claude.com/claude-code) and sign in.
+3. Sign in to GitHub so the builder can push and open PRs: `gh auth login`, then `gh auth setup-git`. Set `git config --global user.name` and `user.email` too.
+4. Trust `~/.herdr/worktrees` in Claude once: `mkdir -p ~/.herdr/worktrees && cd ~/.herdr/worktrees && claude`, accept, and exit. A repo gets Claude's trust question once, the first time an agent starts in it. Answer it in the app.
+
+## Using team
+
+In a terminal in the Herdr app, `cd` into the repo and run `team start`. The lead gets a tab of its own, and the helpers sit side by side in a second tab. `hc kill lead` ends all four.
+
+- **`--mode branch`** (default): each ticket gets a branch in the repo's own checkout, which must be clean and which you can't use meanwhile.
+- **`--mode worktree`**: each ticket gets its own worktree, opened as its own space in the app. Your checkout is left alone.
+
+Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff files (ticket, plan, reviews, summary and the lead's `state.md`) go in `.agent-cycles/`, which is never committed. A new lead finds an unfinished cycle there and offers to carry on with it.
+
+**Models.** The builder runs Sonnet; the lead, planner and reviewer run Opus. To change that, add lines like `builder opus` to `~/.config/agent-tools/models`, or pass `--model builder=opus` to one start.
+
+## How it's built
+
+`build.sh` puts `lib.sh` in front of each script and writes its data (role prompts, and crew's settings from `crew/settings.sh`) to `share/agent-tools`. `default.nix` and the Homebrew formula in [irfancoder/homebrew-tools](https://github.com/irfancoder/homebrew-tools) both run it:
+
+```bash
+./build.sh <out> team herdr-wt --bash <bash 4+> --path <dirs to put first on PATH>
+```
+
+To release: tag `vX.Y.Z` here, then update `tag:`, `revision:` and `version` in the tap's `Formula/team.rb`.
