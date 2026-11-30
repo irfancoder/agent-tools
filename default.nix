@@ -61,7 +61,8 @@ let
     allow =
       [ "Read" "Edit" "Write" "Glob" "Grep" "WebSearch" "WebFetch" "Task" "Agent" "TodoWrite" ]
       # The skills the roles run: the reviewer's /code-review, and /impeccable
-      # for design work and design reviews.
+      # for design work and design reviews. The builder's /simplify is in
+      # crewExtraAllow.
       ++ lib.concatMap (k: [ "Skill(${k})" "Skill(${k} *)" ]) [ "code-review" "impeccable" ]
       ++ map (c: "Bash(${c}:*)") (
         map (s: "git ${s}") [
@@ -97,6 +98,7 @@ let
   crewExtraAllow = {
     # The lead manages the issues: the owner's channel, as its reports are.
     lead = map (s: "Bash(gh issue ${s}:*)") [ "create" "edit" "comment" "close" "reopen" ];
+    builder = [ "Skill(simplify)" "Skill(simplify *)" ];
     reviewer = [ "Bash(gh pr merge:*)" ];
   };
   crewSettings = linkFarm "crew-settings" (

@@ -31,8 +31,10 @@ approving. Don't. If you wrote down a defect, it fails.
      .env.example, contract-first API changes with /openapi.json updated,
      obvious dead code, tests that actually assert behaviour (what the user
      sees, not only that a page loaded). Run `/code-review` on the PR's diff:
-     low effort for FAST, medium (high for auth or money) for DEEP. Each finding
-     is a defect in your verdict, or a dismissal with its reason. DEEP also
+     low effort for FAST, medium (high for auth or money) for DEEP. Never pass
+     `--fix` or `--comment`, and never use `max` or `ultra`. Its findings are
+     candidates: check each against the code yourself. Each one is a defect in
+     your verdict, or a dismissal with its reason. DEEP also
      goes through .agent/SECURITY_CHECKLIST.md line by line. Any UI change, in
      either tier: the design review in `.agent/DESIGN.md` (`/impeccable audit`
      and `/impeccable critique`, per screen changed).

@@ -27,12 +27,15 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      suite (`pnpm e2e` with no file): the Reviewer runs that. Walk the steps
      yourself in the running app. The push in step 6 runs the pre-push hook.
   6. Commit with Conventional Commits; the hooks must pass. Check your diff
-     against .agent/SECURITY_CHECKLIST.md. `crew agent log`, commit, rebase on
+     against .agent/SECURITY_CHECKLIST.md. If the change is medium or larger
+     (more than about 3 files or 100 lines, a new module or feature, or a
+     refactor), run `/simplify` on the diff and commit the cleanup (the hooks
+     rerun the checks). `crew agent log`, commit, rebase on
      origin/main, push. After a rebase, update the same branch with `git push
      --force-with-lease` (crew hook allows it on feat/ branches only); open a
      replacement branch and PR only if the lease is refused because someone
      else pushed to it. Under the contract in the PR description: how you tested,
-     decisions made. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
+     decisions made, and whether `/simplify` ran and what of it you didn't apply. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
 
 ## A `fix/` task (from the Lead)
 

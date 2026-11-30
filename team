@@ -27,7 +27,7 @@ usage() {
 USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The team")"
   ui_roles
-  printf '\n  %s\n\n' "$(ui_dim "A new project? Scaffold it with agent-kit first, or use crew new.")"
+  printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed. A project from nothing: crew new.")"
 }
 
 start_team() {
