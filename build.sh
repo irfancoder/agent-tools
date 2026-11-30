@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# build.sh: assembles the agent tools into <out>, the one build that Nix
+# (default.nix) and Homebrew (packaging/homebrew) both run. Each tool is its
+# script with lib.sh in front of it, in <out>/bin, and its data in
+# <out>/share/agent-tools:
+#   herdr-wt   (no data)
+#   team       roles/          the role prompts
+#   crew       crew-roles/     each role's prompt: the preamble, then the role
+#              crew-settings/  each role's Claude Code settings (crew/settings.sh)
+# team and crew call herdr-wt, so it must be on --path or built alongside.
+#
+# build.sh <out> <tool>... [--bash <path>] [--path <dirs>] [--share <dir>]
+#   --bash   the interpreter for the shebang (default: /usr/bin/env bash). It
+#            must be bash 4 or newer, which macOS's own /bin/bash isn't.
+#   --path   colon-separated dirs to put first on PATH: the GNU tools, jq, gh,
+#            git and node the scripts expect. <out>/bin always comes first.
+#   --share  where share/agent-tools is at run time, if not under <out>
+#            (Homebrew's opt path, so running agents survive an upgrade).
+# Needs jq at build time for crew.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+usage="usage: build.sh <out> <herdr-wt|team|crew>... [--bash <path>] [--path <dirs>] [--share <dir>]"
+out="${1:?$usage}"; shift
+interp="/usr/bin/env bash" path="" share="" tools=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bash) interp="${2:?}"; shift 2 ;;
+    --path) path="${2:?}"; shift 2 ;;
+    --share) share="${2:?}"; shift 2 ;;
+    herdr-wt|team|crew) tools+=("$1"); shift ;;
+    *) echo "build.sh: unknown argument: $1" >&2; echo "$usage" >&2; exit 1 ;;
+  esac
+done
+[ ${#tools[@]} -gt 0 ] || { echo "$usage" >&2; exit 1; }
+mkdir -p "$out/bin"
+out="$(cd "$out" && pwd)"
+data="$out/share/agent-tools"
+mkdir -p "$data"
+share="${share:-$data}"
+
+# tool <name> <script> [VAR=value...]: the script, behind the same header
+# Nix's writeShellApplication writes: strict mode, its variables, its PATH.
+tool() {
+  local name="$1" src="$2" kv; shift 2
+  {
+    printf '#!%s\nset -o errexit\nset -o nounset\nset -o pipefail\n' "$interp"
+    for kv in "$@"; do printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}"; done
+    printf '\nexport PATH=%q:"$PATH"\n\n' "$out/bin${path:+:$path}"
+    cat "$here/lib.sh" "$src"
+  } > "$out/bin/$name"
+  chmod 755 "$out/bin/$name"
+}
+
+for t in "${tools[@]}"; do
+  case "$t" in
+    herdr-wt) tool herdr-wt "$here/herdr-wt" ;;
+    team)
+      mkdir -p "$data/roles" && cp -R "$here/roles/." "$data/roles/"
+      tool team "$here/team" "AGENT_TEAM_ROLES=$share/roles"
+      ;;
+    crew)
+      mkdir -p "$data/crew-roles" "$data/crew-settings"
+      for r in lead planner builder reviewer; do
+        { cat "$here/crew/roles/preamble.md"; echo; cat "$here/crew/roles/$r.md"; } > "$data/crew-roles/$r.md"
+        bash "$here/crew/settings.sh" "$r" > "$data/crew-settings/$r.json"
+      done
+      tool crew "$here/crew/crew" "CREW_ROLES=$share/crew-roles" "CREW_SETTINGS=$share/crew-settings"
+      ;;
+  esac
+done

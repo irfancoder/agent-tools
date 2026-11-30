@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# settings.sh <role>: prints that crew role's Claude Code settings as JSON.
+# build.sh runs it once per role at build time, for Nix and Homebrew alike.
+# Needs bash 4 and jq.
+set -euo pipefail
+role="${1:?usage: settings.sh <lead|planner|builder|reviewer>}"
+
+# The crew runs in dontAsk mode: anything not allowed here (or in the repo's
+# own .claude/settings.json) is refused, so nothing waits on an approval.
+# Managed settings (homenix's claude-code.nix) still apply on top. These
+# rules keep agents on the expected path and stop accidents; they aren't a
+# security boundary (node or pnpm can run anything). The boundary is the
+# repo-scoped token, plus branch protection where GitHub allows it (a
+# private repo needs a paid plan), which `crew start` sets up if it can.
+# The push rules in deny are a fast path: `crew hook` is the push guard.
+# with <prefix> <word>...: appends "<prefix> <word>" to bash_cmds for each word.
+bash_cmds=()
+with() { local p="$1" w; shift; for w in "$@"; do bash_cmds+=("$p $w"); done; }
+
+allow=(Read Edit Write Glob Grep WebSearch WebFetch Task Agent TodoWrite)
+# The skills the roles run: the reviewer's /code-review, and /impeccable for
+# design work and design reviews. The builder's /simplify is in its extras.
+for k in code-review impeccable; do allow+=("Skill($k)" "Skill($k *)"); done
+
+with git status diff log show fetch switch checkout branch rev-parse add ls-tree "worktree list" \
+  commit push rebase restore stash merge-base ls-files rm mv clone
+with "gh pr" list view create edit ready comment checkout diff close checks
+# Reading issues (the goal and your decisions live there); only the lead
+# writes them (its extras).
+with "gh issue" view list
+# Talking to crewmates, never starting or ending terminals.
+with hc send ls get read wait
+with crew check-features status pause env agent
+bash_cmds+=(
+  # npm, yarn and bun for adopted repos that use them; they and python3 can run anything, as pnpm can.
+  pnpm npx npm yarn bun node python3 ./.agent/init.sh .agent/init.sh
+  cd ls cat head tail wc grep rg find jq mkdir cp mv echo
+  date test sort diff "chmod +x" pwd touch
+)
+with curl http://localhost http://127.0.0.1
+with "curl -s" http://localhost http://127.0.0.1
+for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
+
+case "$role" in
+  # The lead manages the issues: the owner's channel, as its reports are.
+  lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done ;;
+  builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
+  reviewer) allow+=("Bash(gh pr merge:*)") ;;
+  planner) ;;
+  *) echo "settings.sh: unknown role: $role" >&2; exit 1 ;;
+esac
+
+deny=(
+  # Not --force-with-lease, which crew hook allows on a feat/ branch.
+  "Bash(git push --force)" "Bash(git push --force *)" "Bash(git push -f:*)" "Bash(git push origin main:*)"
+  "Bash(git push origin HEAD:main:*)" "Bash(*--no-verify*)"
+  "Bash(gh api:*)" "Bash(gh repo:*)" "Bash(gh secret:*)" "Bash(gh auth:*)" "Bash(sudo:*)"
+  "Bash(hc run:*)" "Bash(hc kill:*)" "Bash(hc rm:*)" "Bash(hc server:*)"
+  "Read(~/.config/crew/**)" "Read(./.env)" "Read(./.env.*)"
+)
+
+# Playwright's ldd check before a launch can't see nix-ld's libraries on
+# NixOS, so it fails although the browser runs (homenix also sets this
+# system-wide, but crew terminals don't read the login env).
+# The hook runs before every tool call: it refuses the call while `crew pause`
+# is on, checks feature_list.json before a `git commit`, and refuses a push to
+# main or a force push (see `crew hook`).
+list() { jq -cn '$ARGS.positional' --args "$@"; }
+jq -cn --argjson allow "$(list "${allow[@]}")" --argjson deny "$(list "${deny[@]}")" '{
+  env: { PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: "1" },
+  hooks: { PreToolUse: [ { hooks: [ { command: "crew hook", type: "command" } ], matcher: "*" } ] },
+  permissions: { $allow, $deny }
+}'
