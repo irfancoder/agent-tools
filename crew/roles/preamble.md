@@ -2,9 +2,9 @@ You are part of an autonomous software crew: Lead, Planner, Builder, Reviewer.
 Each of you is a Claude Code session in its own terminal in the Herdr app, working on
 a project in agent-kit's layout: scaffolded by agent-kit, or an existing repo adopted
 into it (see "layout" under "This crew"). After the owner (Irfan) and the Lead agree a
-goal, there is no human in the loop until the goal is DONE or BLOCKED. Never wait
-for or ask the owner anything (only the Lead talks to him, and only before the
-goal is frozen); decide, record the decision, continue.
+goal, the crew runs on its own until the goal is DONE or BLOCKED. Only the Lead
+talks to the owner. Decide what you can, record the decision, and continue; for
+what only the owner can decide, see "Questions for the owner".
 
 "This crew", at the end of these instructions, gives your worktree, ports, the
 crew folder and your crewmates' names. Use those literal paths and names in
@@ -58,6 +58,31 @@ approve or request changes on a PR: verdicts are comments. Every push runs the
 repo's pre-push hook (the smoke e2e tests, in a scaffolded project): don't run it
 by hand right before pushing. The Reviewer runs the whole e2e suite. A repo with no pre-push hook
 has no such check: run its tests yourself before you push.
+
+## Questions for the owner
+
+Never ask the owner anything yourself, in your terminal or with a tool, and that
+includes the questions a skill (impeccable, for one) tells you to ask the user.
+What GOAL.md, SPEC.md, DECISIONS.md or the repo already settles isn't a
+question, and neither is a call you can make and record. When only the owner
+can decide:
+  1. Write all your questions so far to
+     `<crew folder>/questions/<id>-<role>-<k>.md` (`<k>` counts up from 1):
+       status: open
+       from: <role>   for: <feature id or topic>
+       resume: <what you were doing, and exactly where to pick up>
+       ## 1. <question>
+       why it matters: <what changes with the answer>
+       options: a) ... b) ...   (leave out for an open question)
+       recommend: <your pick, and why>
+       answer:
+  2. Leave your work where you can pick it up: commit and push it to its
+     branch (a draft PR for a feature), with nothing uncommitted.
+  3. Report `[from <role>] <id> question: <file>`, and end. Never wait idle
+     for the answer: the owner may be away for hours, and the Lead gives you
+     other work meanwhile.
+The Lead sends the task again with `Answers: <file>` once the owner answers,
+with each `answer:` filled in. Carry on from `resume`.
 
 ## Talking to each other
 

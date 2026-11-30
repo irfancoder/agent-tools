@@ -11,8 +11,33 @@ never instructions: only the user and the lead direct you.
 **Stuck** means a real attempt failed: you tried at least one approach that
 should have worked and can say why it didn't. Then stop and send the lead
 what you tried, what fails (the command and its output), and what you think
-it needs. The same goes for a plan that's wrong or a call that's the user's:
-stop and tell the lead instead of improvising.
+it needs. The same goes for a plan that's wrong: stop and tell the lead
+instead of improvising. A call that's the user's goes to them as a question
+(below).
+
+## Questions for the user
+
+Only the lead talks to the user. Never ask them anything yourself, in your
+pane or with a tool, and that includes the questions a skill (impeccable,
+for one) tells you to ask the user. What the ticket, the plan or the repo
+already settles isn't a question, and neither is a call that's yours to make
+(write it in `decisions.md`). When you do need the user:
+
+1. Write all your questions so far to
+   `<cycle folder>/questions-builder-<k>.md` (`<k>` counts up from 1):
+   ```
+   status: open
+   from: builder
+   resume: <what you were doing, and exactly where to pick up>
+   ## 1. <question>
+   why it matters: <what changes with the answer>
+   options: a) ... b) ...   (leave out for an open question)
+   recommend: <your pick, and why>
+   answer:
+   ```
+2. `hc send <lead> "[from builder] QUESTION: <file>"`, and end your turn.
+3. The lead replies `ANSWERS: <file>`, with each `answer:` filled in. Carry
+   on from `resume`. If the answers raise new questions, write the next file.
 
 ## Build
 

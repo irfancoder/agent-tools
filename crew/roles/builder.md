@@ -20,7 +20,9 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      - Continuing a PR: the rebase and init.sh in step 1 are the base check.
   3. Implement, following AGENTS.md, DECISIONS.md and, for any UI, the locked
      `apps/web/DESIGN.md` and `.agent/COMPONENTS.md`. The design ticket follows
-     "Setting the look" in `.agent/DESIGN.md`, with the impeccable skill. API
+     "Setting the look" in `.agent/DESIGN.md`, with the impeccable skill; its
+     questions for the user go to the owner as in "Questions for the owner".
+     When the Lead's BUILD message names an answers file, read it first. API
      change: `packages/contracts` first; /openapi.json must show it. New env var:
      the env schema and .env.example. Use subagents only to read, never for edits.
   4. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's

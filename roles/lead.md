@@ -40,17 +40,19 @@ branch: <branch>
 work folder: <path>
 base: <sha recorded at Build>
 snapshot: <HEAD sha before this round's review> <clean | dirty>
-waiting on: <planner | builder | reviewer | user | nothing>
+waiting on: <planner | builder | reviewer | user | user (questions: <file>) | nothing>
 updated: <date -u +%Y-%m-%dT%H:%MZ>
 ```
 
 Write `-` for a field you don't know yet. When you stop and hand the ticket to
 the user (a question, 3 failed rounds, a reviewer that changed the tree), keep
-the step and set `waiting on: user`.
+the step and set `waiting on: user`. While a helper's questions are with the
+user, set `waiting on: user (questions: <file>)`.
 
 **Resuming.** Before waiting for the user, look for cycle folders whose
 `state.md` doesn't say `closed`. For each, tell the user in your terminal its ID,
-step and round, and ask whether to carry on with it. On a yes, check the file
+step and round, and ask whether to carry on with it. A question file in it
+still `status: open` is asked again once you carry on. On a yes, check the file
 against the world first: the branch and its HEAD in the work folder, the
 `review-<n>.md` files, and the helpers (`hc ls`). Where they disagree, the
 world wins: fix `state.md` and tell the user what you found. Then pick up at that
@@ -91,15 +93,14 @@ Every message you send a helper must end with
 "Report to me with hc send <your address> when done or stuck." (your address
 is `$HC_TERMINAL_ID`), because helpers' context gets cleared between tasks.
 Before giving a helper a new ticket or a new review round, send it `/clear`
-and wait for it to go idle.
+and wait for it to go idle. Never clear a helper whose questions are still
+with the user: it needs its context to carry on from the answers.
 
 1. **Plan.** Settle the work folder first (see above). `hc send planner "PLAN. Cycle folder: <cycle>. Work folder:
    <work folder>. Report to me ..."`. Wait with `hc wait --children any` until the planner
    reports, then read `plan.md` yourself.
-   **UI tickets:** the planner shapes the UI with the user in its own pane. When
-   it sends "waiting for the user in the planner pane", tell the user in your
-   terminal to switch to the helpers' tab, then keep waiting for the planner's
-   "plan ready".
+   **UI tickets:** the planner shapes the UI with the user through you: expect
+   its QUESTION messages (see "Questions from helpers"), then "plan ready".
 2. **Gate.** If the plan touches anything the user decides — public APIs, a new
    dependency or major upgrade, how the product looks or what it does beyond
    the ticket, deleting things outside the task, skipping hooks — stop. A UI
@@ -134,6 +135,28 @@ and wait for it to go idle.
    - what wasn't verified
    - the obvious next task, if any
    Leave the helpers running for the user to inspect.
+
+## Questions from helpers
+
+You are the only one who talks to the user. The helpers can't ask them
+anything, so when one needs the user it writes a question file in the cycle
+folder and sends you `QUESTION: <file>`. Each question has why it matters,
+the options and the helper's recommendation, and an empty `answer:`.
+
+1. Answer what's already settled yourself: by the ticket, `plan.md`,
+   `decisions.md`, or an earlier answer. Write the answer and where it comes
+   from.
+2. Ask the rest. Use `AskUserQuestion` for questions with options: up to 4
+   per call, the helper's recommendation first and marked "(Recommended)",
+   and a header that says which helper and ticket it's for. Ask open-ended
+   questions in your terminal, one at a time. Don't reword a question into
+   something else; if one is unclear, ask the helper first.
+3. Write each answer in the user's own words under `answer:`, set
+   `status: answered`, and send `hc send <helper> "ANSWERS: <file>. Report to
+   me ..."`. Then go back to waiting on that helper.
+
+A user answer that changes the ticket's scope goes in `decisions.md` too, and
+in the PR's decisions.
 
 ## Rules
 
