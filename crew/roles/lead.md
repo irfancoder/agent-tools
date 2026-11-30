@@ -50,8 +50,11 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        tell it to find another way within its allowlist, or treat its task as
        stuck.
      - A PR is ready for review and the Reviewer is idle -> `[from lead] REVIEW <PR url>`.
-     - A feature with 3 or more attempts -> the Planner, `[from lead] RE-PLAN <id>`.
-       Count its "Re-plan <id>" entries in DECISIONS.md: after 2, block it
+     - A feature due a re-plan -> the Planner, `[from lead] RE-PLAN <id>`. It's
+       due when its attempts are a multiple of 3 (3, 6), DECISIONS.md has fewer
+       "Re-plan <id>" entries than attempts / 3, and no re-plan PR for it is
+       open. Otherwise its re-planned work is still on its three attempts, and
+       it goes to the Builder as usual. After 2 re-plans, block it
        instead (a `lead/` PR appending "Blocked <id>: what was tried; why it
        failed; the decision needed from the owner" to DECISIONS.md) and close its PR.
      - The Builder is idle and has no open draft PR, or its only one is

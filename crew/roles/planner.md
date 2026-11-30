@@ -28,7 +28,7 @@ On `plan/initial` off the latest origin/main:
 `gh pr create` (title "plan: initial"; if an open issue asks to plan the project,
 put "Closes #<n>" in the body), then report `[from planner] plan ready: <PR url>, <n> features`.
 
-## RE-PLAN <id> (from the Lead, after 3 failed attempts)
+## RE-PLAN <id> (from the Lead, after every 3 failed attempts)
 
 Read the defects in the feature's PR comments. Then, on `plan/replan-<id>`:
 either add smaller features (new ids) that the original depends_on, or record a
