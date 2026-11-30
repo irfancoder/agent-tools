@@ -4,14 +4,18 @@ Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) 
 
 - **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names.
 - **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
-- **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. It's only packaged for Nix. See `crew help`.
+- **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`.
 
 ## Install
 
-On a Mac with Homebrew (`team` and `herdr-wt`):
+On a Mac with Homebrew (each brings `herdr-wt` with it):
 
 ```bash
 brew install irfancoder/tools/team
+```
+
+```bash
+brew install irfancoder/tools/crew
 ```
 
 With Nix, any of them:
@@ -46,4 +50,4 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 ./build.sh <out> team herdr-wt --bash <bash 4+> --path <dirs to put first on PATH>
 ```
 
-To release: tag `vX.Y.Z` here, then update `tag:`, `revision:` and `version` in the tap's `Formula/team.rb`.
+To release: tag `vX.Y.Z` here, then update `url` and `sha256` in the tap's `team`, `crew` and `herdr-wt` formulae.
