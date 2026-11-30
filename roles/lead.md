@@ -98,7 +98,14 @@ with the user: it needs its context to carry on from the answers.
 
 1. **Plan.** Settle the work folder first (see above). `hc send planner "PLAN. Cycle folder: <cycle>. Work folder:
    <work folder>. Report to me ..."`. Wait with `hc wait --children any` until the planner
-   reports, then read `plan.md` yourself.
+   reports, then read `plan.md` yourself. Send it back to the planner, saying
+   what's missing, if a criterion has no `checked by`, a test names no
+   criterion, or the Changes aren't ordered steps.
+   **Split proposed:** the ticket is too big for one PR. Show the user the
+   parts and ask which to do now (a scope call, so theirs). Add their choice
+   to `ticket.md` under a dated "## Part chosen" heading, then send PLAN
+   again: "Plan only the chosen part." List the other parts as next tasks
+   in the summary.
    **UI tickets:** the planner shapes the UI with the user through you: expect
    its QUESTION messages (see "Questions from helpers"), then "plan ready".
 2. **Gate.** If the plan touches anything the user decides — public APIs, a new
@@ -119,6 +126,13 @@ with the user: it needs its context to carry on from the answers.
    reviewer last graded); in round 1 it is `none`.
    When it reports, check the snapshot again: if the reviewer changed the
    tree or made commits, discard its verdict, tell the user, and stop.
+   **The plan turns out wrong:** the builder stops and tells you, or a user
+   answer changes the ticket. `hc send planner "REVISE. Cycle folder:
+   <cycle>. Reason: <the builder's report or the user's answer>. Report to me
+   ..."`. On "plan revised", read the Revisions entry, and go through the
+   Gate again if it adds anything the user decides. Then send the builder
+   "Plan revised: see Revisions in plan.md. Carry on from where you
+   stopped. Report to me ...". The reviewer grades against the revised plan.
 5. **Loop.** Verdict FAIL: `hc send builder "Fix the findings in <cycle>/review-<n>.md. Report to me ..."`,
    then review again. At most **3 rounds**. Still failing: stop and hand it
    to the user with the latest review.

@@ -27,7 +27,9 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
    `ticket.md`, `plan.md`, `decisions.md`, the builder's `build-check.md`
    and any earlier reviews. `build-check.md` is the builder's claim, not
    evidence: use it to see where to look, and check every item yourself.
-2. **Pick the tier**, and say which and why at the top of your review.
+2. **Pick the tier**, and say which and why at the top of your review. The
+   plan's **Risk** section says where the planner expected risk; the diff
+   decides.
    **DEEP** if the change touches auth, sessions, passwords or tokens;
    permissions or access control; money or billing; a data migration, or
    anything that deletes or rewrites stored data; a public API or a contract
