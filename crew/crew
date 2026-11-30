@@ -487,7 +487,7 @@ check_features() {
     *) changed="$(git diff --name-only "$base" "$src" -- .agent/state)" ;;
   esac
   [ "$role" = reviewer ] || [ -z "$changed" ] \
-    || errors+="${errors:+$'\n'}.agent/state: only the reviewer changes review state ($(echo $changed))"
+    || errors+="${errors:+$'\n'}.agent/state: only the reviewer changes review state (${changed//$'\n'/ })"
   new="$(read_at "$src" "$features")" || true
   if [ -n "$new" ]; then
     old="$(read_at "$base" "$features" || echo '[]')"
