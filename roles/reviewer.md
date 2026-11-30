@@ -41,6 +41,8 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
    If the change shows in the UI, start the dev server and look at it in the
    browser (see the project's CLAUDE.md and `.claude/launch.json`, if it has
    one). If you can't verify something, say so; never assume it works.
+   Start the long runs (the whole suite, end-to-end tests) in the background
+   first, and do steps 5 to 9 while they go; don't wait on them idle.
 5. Check each acceptance criterion: met, not met, or not verifiable — with
    evidence (command output, what you saw on screen, file:line).
 6. Run the `/code-review` skill on the branch, from the work folder (the
@@ -50,7 +52,9 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
    candidates, not verdicts: check each against the code yourself, and keep
    only the ones that are real bugs. Rank them must-fix or should-fix. If the
    skill fails or isn't available, say so under "Not verified" and do the bug
-   hunt yourself.
+   hunt yourself. **Skip it** on a FAST change under about 50 lines (counted
+   as in step 2): your own read of a diff that size is the bug hunt. Say so
+   under Tools.
 7. **DEEP only: security.** Go through the project's security checklist line by
    line if it has one. Otherwise check the diff yourself for input validation,
    authorisation on every new path, secrets in code or logs, injection (SQL,
@@ -96,8 +100,10 @@ round already graded everything up to Previous.
    plus any "How to verify" step or acceptance criterion the delta could
    affect. If the delta shows in the UI, look at it in the browser again, and
    rerun step 8's checks on the changed screens.
-5. Run `/code-review` on the delta: the same effort as round 1, on
-   `<Previous>..HEAD` rather than the branch.
+5. `/code-review`: skip it unless the delta is over about 100 lines or adds
+   files; your read in step 3 is the bug hunt for a delta of fixes. If it
+   runs, use round 1's effort on `<Previous>..HEAD` rather than the branch.
+   As in round 1, start the long test runs in the background first.
 6. **Go back to the full round-1 review** (all of "How", for the tier) if
    any of these is true, and say which under the tier line:
    - the delta alone would be DEEP (step 2 of "How");

@@ -27,11 +27,14 @@ approving. Don't. If you wrote down a defect, it fails.
        `pnpm e2e:smoke`, not the whole suite.
      DEEP: the whole suite (`pnpm e2e`), and a re-walk of passing features in
        the same area.
+     Start the e2e runs in the background, and do step 5 while they go.
   5. Code review, both tiers: correctness, env vars in the schema and
      .env.example, contract-first API changes with /openapi.json updated,
      obvious dead code, tests that actually assert behaviour (what the user
      sees, not only that a page loaded). Run `/code-review` on the PR's diff:
-     low effort for FAST, medium (high for auth or money) for DEEP. Never pass
+     low effort for FAST, medium (high for auth or money) for DEEP; skip it
+     on a FAST PR under about 50 lines (step 2's count), where your own read
+     is the bug hunt, and say so in the verdict. Never pass
      `--fix` or `--comment`, and never use `max` or `ultra`. Its findings are
      candidates: check each against the code yourself. Each one is a defect in
      your verdict, or a dismissal with its reason. DEEP also
@@ -77,7 +80,9 @@ REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
     item the delta could affect; the others carry over from last time.
   - e2e: the files the PR adds or changes, the ones covering the areas the
     delta touches, and `pnpm e2e:smoke`.
-  - `/code-review` on the delta only, at the same effort as before.
+  - `/code-review` only if the delta is over about 100 lines or adds files,
+    on the delta at the same effort as before; otherwise your read of the
+    delta is the bug hunt. Say which in the verdict.
   - The design review only on screens the delta changes.
 
 Go back to the full REVIEW for the tier if any of these is true:
