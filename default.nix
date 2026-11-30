@@ -36,7 +36,9 @@ let
 
   team = mkTool "team" ./team {
     runtimeInputs = [ herdr-wt git jq coreutils gnused gnugrep ];
-    runtimeEnv.AGENT_TEAM_ROLES = ./roles;
+    # Interpolated, so the roles are copied to the store and team depends on
+    # them; a bare path ends up as an untracked string (garbage-collectable).
+    runtimeEnv.AGENT_TEAM_ROLES = "${./roles}";
   };
 
   crewRoleNames = [ "lead" "planner" "builder" "reviewer" ];
