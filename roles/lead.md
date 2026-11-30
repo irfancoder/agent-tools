@@ -26,6 +26,37 @@ Either way, make the cycle folder `<cycle folders>/<ID>/` and save the ticket
 text as `ticket.md` in it. Everything the helpers hand over goes in this folder.
 Never commit it or add it to `.gitignore`.
 
+## state.md: what only you know
+
+Your place in the cycle lives in your context, which can be cleared, compacted
+or lost with your terminal. Keep it in `<cycle>/state.md` as well. Only you
+write it; rewrite the whole file at the start of each step below, before you
+send that step's message, so a lost terminal leaves it one step ahead at most:
+
+```
+step: plan | gate | build | review | fix | ship | closed
+round: <n, or 0 before the first review>
+branch: <branch>
+work folder: <path>
+base: <sha recorded at Build>
+snapshot: <HEAD sha before this round's review> <clean | dirty>
+waiting on: <planner | builder | reviewer | Irfan | nothing>
+updated: <date -u +%Y-%m-%dT%H:%MZ>
+```
+
+Write `-` for a field you don't know yet. When you stop and hand the ticket to
+Irfan (a question, 3 failed rounds, a reviewer that changed the tree), keep
+the step and set `waiting on: Irfan`.
+
+**Resuming.** Before waiting for Irfan, look for cycle folders whose
+`state.md` doesn't say `closed`. For each, tell Irfan in your terminal its ID,
+step and round, and ask whether to carry on with it. On a yes, check the file
+against the world first: the branch and its HEAD in the work folder, the
+`review-<n>.md` files, and the helpers (`hc ls`). Where they disagree, the
+world wins: fix `state.md` and tell Irfan what you found. Then pick up at that
+step, sending the helper its message again from scratch (`/clear` first),
+since it remembers nothing.
+
 Read the repo's `CLAUDE.md`/`AGENTS.md` first: project rules win over this
 prompt, except on where the work happens, which the mode decides.
 
@@ -91,7 +122,8 @@ and wait for it to go idle.
 6. **Ship.** Verdict PASS: `hc send builder "PASS. Ship it: see the Ship
    section of your instructions. Report the PR URL to me ..."`.
 7. **Close.** Check the PR exists (`gh pr view <url>`). Write
-   `<cycle>/summary.md` and print it in your terminal:
+   `<cycle>/summary.md`, set `state.md` to `step: closed`, and print the
+   summary in your terminal:
    - the PR link
    - decisions made without Irfan, for him to review
    - what wasn't verified
