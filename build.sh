@@ -9,24 +9,24 @@
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
 # team and crew call herdr-wt, so it must be on --path or built alongside.
 #
-# build.sh <out> <tool>... [--bash <path>] [--path <dirs>] [--share <dir>]
+# build.sh <out> <tool>... [--bash <path>] [--path <dirs>] [--prefix <dir>]
 #   --bash   the interpreter for the shebang (default: /usr/bin/env bash). It
 #            must be bash 4 or newer, which macOS's own /bin/bash isn't.
 #   --path   colon-separated dirs to put first on PATH: the GNU tools, jq, gh,
-#            git and node the scripts expect. <out>/bin always comes first.
-#   --share  where share/agent-tools is at run time, if not under <out>
-#            (Homebrew's opt path, so running agents survive an upgrade).
+#            git and node the scripts expect. The tools' own bin comes first.
+#   --prefix where <out> is at run time, if not there (Homebrew's opt path,
+#            so agents already running keep working through an upgrade).
 # Needs jq at build time for crew.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage="usage: build.sh <out> <herdr-wt|team|crew>... [--bash <path>] [--path <dirs>] [--share <dir>]"
+usage="usage: build.sh <out> <herdr-wt|team|crew>... [--bash <path>] [--path <dirs>] [--prefix <dir>]"
 out="${1:?$usage}"; shift
-interp="/usr/bin/env bash" path="" share="" tools=()
+interp="/usr/bin/env bash" path="" prefix="" tools=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --bash) interp="${2:?}"; shift 2 ;;
     --path) path="${2:?}"; shift 2 ;;
-    --share) share="${2:?}"; shift 2 ;;
+    --prefix) prefix="${2:?}"; shift 2 ;;
     herdr-wt|team|crew) tools+=("$1"); shift ;;
     *) echo "build.sh: unknown argument: $1" >&2; echo "$usage" >&2; exit 1 ;;
   esac
@@ -36,7 +36,8 @@ mkdir -p "$out/bin"
 out="$(cd "$out" && pwd)"
 data="$out/share/agent-tools"
 mkdir -p "$data"
-share="${share:-$data}"
+prefix="${prefix:-$out}"
+share="$prefix/share/agent-tools"
 
 # tool <name> <script> [VAR=value...]: the script, behind the same header
 # Nix's writeShellApplication writes: strict mode, its variables, its PATH.
@@ -45,7 +46,7 @@ tool() {
   {
     printf '#!%s\nset -o errexit\nset -o nounset\nset -o pipefail\n' "$interp"
     for kv in "$@"; do printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}"; done
-    printf '\nexport PATH=%q:"$PATH"\n\n' "$out/bin${path:+:$path}"
+    printf '\nexport PATH=%q:"$PATH"\n\n' "$prefix/bin${path:+:$path}"
     cat "$here/lib.sh" "$src"
   } > "$out/bin/$name"
   chmod 755 "$out/bin/$name"
