@@ -27,7 +27,7 @@ usage() {
 USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The team")"
   ui_roles
-  printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed. A project from nothing: crew new.")"
+  printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed.")"
 }
 
 start_team() {
@@ -45,7 +45,7 @@ start_team() {
   require_app
 
   local repo default home role
-  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || die "$PWD isn't a git repo; cd into one (a new project? crew new)"
+  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || die "$PWD isn't a git repo; cd into one"
   default="$(default_branch "$repo")"
   for role in lead planner builder reviewer; do
     [ -z "$(hc_status "$role")" ] || die "a team is already running (terminal '$role'); hc kill lead ends it"
