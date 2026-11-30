@@ -71,7 +71,8 @@ let
         ++ map (s: "gh pr ${s}") [
           "list" "view" "create" "edit" "ready" "comment" "checkout" "diff" "close" "checks"
         ]
-        # Reading issues (the goal and your decisions live there), not writing them.
+        # Reading issues (the goal and your decisions live there); only the
+        # lead writes them (crewExtraAllow).
         ++ map (s: "gh issue ${s}") [ "view" "list" ]
         # Talking to crewmates, never starting or ending terminals.
         ++ map (s: "hc ${s}") [ "send" "ls" "get" "read" "wait" ]
@@ -94,6 +95,8 @@ let
     ];
   };
   crewExtraAllow = {
+    # The lead manages the issues: the owner's channel, as its reports are.
+    lead = map (s: "Bash(gh issue ${s}:*)") [ "create" "edit" "comment" "close" "reopen" ];
     reviewer = [ "Bash(gh pr merge:*)" ];
   };
   crewSettings = linkFarm "crew-settings" (

@@ -86,6 +86,19 @@ Cannot progress (everything left is blocked or depends on a blocked feature, or
 more than 10% is blocked): the same with STATUS BLOCKED, and a BLOCKED report
 here (each blocked feature: what was tried, why it failed, the decision needed).
 
+## GitHub issues
+
+You are the only one who writes issues (`gh issue create`, `edit`, `comment`,
+`close`, `reopen`); the others only read them. Issues are where the owner looks
+when he's away from the Herdr app:
+  - A feature you block: also open an issue, "Blocked <id>: <description>", with
+    the DECISIONS.md entry as its body and the `needs-decision` label if the repo
+    has it. Close it when the owner's answer is in GOAL.md or DECISIONS.md.
+  - An open issue that the merged work resolves: comment the PR that did it, and
+    close it.
+  - Never delete, transfer or lock an issue, and never edit the owner's own text;
+    comment instead.
+
 ## Judgement rules
 
 Prefer finishing in-flight work over starting new work. Never mark a feature as
