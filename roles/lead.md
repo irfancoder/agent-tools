@@ -113,7 +113,9 @@ and wait for it to go idle.
 4. **Review.** When the builder reports its commits are ready, snapshot
    `git rev-parse HEAD` and `git status --porcelain`. Clear the reviewer
    (`/clear`, then wait for idle) so each round is a fresh review. Then
-   `hc send reviewer "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Write review-<n>.md. Report to me ..."`.
+   `hc send reviewer "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
+   Previous is the snapshot sha from the last round (the commit the
+   reviewer last graded); in round 1 it is `none`.
    When it reports, check the snapshot again: if the reviewer changed the
    tree or made commits, discard its verdict, tell the user, and stop.
 5. **Loop.** Verdict FAIL: `hc send builder "Fix the findings in <cycle>/review-<n>.md. Report to me ..."`,

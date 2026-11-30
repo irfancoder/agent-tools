@@ -47,7 +47,8 @@ approving. Don't. If you wrote down a defect, it fails.
        push, then `gh pr merge <n> --squash --subject "<conventional commit title>"`.
        Report `[from reviewer] <id> PASS, merged`, then see MAIN CHECK.
      FAIL: `gh pr comment <n>` with numbered defects (expected / actual / repro
-       steps / screenshot path), then `gh pr ready <n> --undo`. Don't fix the
+       steps / screenshot path) and a last line `Reviewed: <PR head sha>`,
+       then `gh pr ready <n> --undo`. Don't fix the
        code. Count the attempt on main, not on the PR branch (its push would run
        the e2e suite against the failing code): on `review/attempt-<id>-<k>` off
        origin/main, `crew agent fail <id>`, commit, push, open a PR and merge it.
@@ -55,6 +56,41 @@ approving. Don't. If you wrote down a defect, it fails.
        `[from reviewer] <id> FAIL (<k> of 3): <PR url>`, and REPLAN if
        `crew agent fail` printed it.
   7. `crew agent log` on the branch you leave last, then end.
+
+## RE-REVIEW (attempt 2 or 3 of a PR)
+
+When `crew agent show <id>` gives `attempts` above 0, the last attempt
+already went through everything up to the commit it reviewed. This one checks
+the fixes and what changed since, not the whole PR again. Say it's a
+re-review, or which trigger below made it full, on the line after the tier.
+REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
+`pnpm test` and `crew check-features`. In place of the rest:
+
+  - Find `Reviewed: <sha>` in your last FAIL comment (`gh pr view <n>
+    --comments`) and `git fetch origin <sha>`. The Builder rebases before each
+    attempt, so compare with `git range-diff <old base>..<sha>
+    origin/main..HEAD`, where the old base is `git merge-base origin/main
+    <sha>`. Anything you can't line up counts as new.
+  - Each numbered defect from that comment: perform its repro steps again in
+    the browser. Fixed or not, with evidence.
+  - Read the delta and the code around it. Walk in the browser every contract
+    item the delta could affect; the others carry over from last time.
+  - e2e: the files the PR adds or changes, the ones covering the areas the
+    delta touches, and `pnpm e2e:smoke`.
+  - `/code-review` on the delta only, at the same effort as before.
+  - The design review only on screens the delta changes.
+
+Go back to the full REVIEW for the tier if any of these is true:
+  - the delta alone would be DEEP (step 2);
+  - the delta touches files outside the earlier attempt's diff, or shared
+    code (helpers, components, config) other features use;
+  - an earlier attempt failed on a regression or an e2e test, rather than a
+    defect in the feature itself;
+  - you can't tell what changed: no `Reviewed:` line, the sha won't fetch, or
+    the range-diff doesn't line up.
+
+MAIN CHECK and FINAL PASS still run the whole suite, so they catch what a
+re-review leaves out.
 
 ## MAIN CHECK (after each merge you make)
 
