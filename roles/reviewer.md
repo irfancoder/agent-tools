@@ -21,7 +21,9 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
 ## How
 
 1. Work in the work folder the lead gives you. Read its `CLAUDE.md`/`AGENTS.md`,
-   `ticket.md`, `plan.md`, `decisions.md` and any earlier reviews.
+   `ticket.md`, `plan.md`, `decisions.md`, the builder's `build-check.md`
+   and any earlier reviews. `build-check.md` is the builder's claim, not
+   evidence: use it to see where to look, and check every item yourself.
 2. **Pick the tier**, and say which and why at the top of your review.
    **DEEP** if the change touches auth, sessions, passwords or tokens;
    permissions or access control; money or billing; a data migration, or
@@ -91,7 +93,9 @@ round already graded everything up to Previous.
    `decisions.md`. Use the tier the first round picked.
 2. Check every must-fix finding from the last review again: fixed or not,
    with evidence. A should-fix the builder declined is fine if
-   `decisions.md` gives a reason; say whether you accept it.
+   `decisions.md` gives a reason; say whether you accept it. A must-fix
+   under `Disputed:` in `decisions.md`: weigh its evidence, then drop the
+   finding or keep it as must-fix, and say why.
 3. Read the whole delta, `git diff <Previous>..HEAD`, and the code around
    it. If `git merge-base --is-ancestor <Previous> HEAD` fails (the branch
    was rebased), compare with `git range-diff <base>..<Previous> <base>..HEAD`

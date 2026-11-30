@@ -4,38 +4,59 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
 
   1. `git fetch origin`, `crew agent show <id>`. If its PR exists (`gh pr list
      --head feat/<id>`), continue on that branch, rebase it on origin/main, and
-     read every defect the Reviewer commented: your work must answer each one.
-     Otherwise `git switch -c feat/<id> origin/main`. Then `crew env` and
-     init.sh.
-  2. New feature: open the ticket first. Commit
-     `git commit --allow-empty -m "chore(<id>): start"` and push. That push runs
-     the pre-push hook on main: it's your check that the base works. If it fails,
-     main is broken: stop and report it to the Lead, which sends you a `fix/`
-     task first. Never build on a broken base. Then
-     `gh pr create --draft --title "<id>: <description>"` with a CONTRACT at the
-     top of the description: 3-8 lines on what you will build, which files or
-     areas, and how the Reviewer can verify each step in a browser.
-  3. (Continuing a PR: the rebase and init.sh in step 1 are the base check.)
-  4. Implement, following AGENTS.md, DECISIONS.md and, for any UI, the locked
+     read every defect the Reviewer commented: your work must answer each one
+     (see "Continuing a PR" below). Otherwise `git switch -c feat/<id>
+     origin/main`. Then `crew env` and init.sh.
+  2. Base check.
+     - New feature: open the ticket first. Commit
+       `git commit --allow-empty -m "chore(<id>): start"` and push. That push
+       runs the pre-push hook on main: it's your check that the base works. If
+       it fails, main is broken: stop and report it to the Lead, which sends
+       you a `fix/` task first. Never build on a broken base. Then
+       `gh pr create --draft --title "<id>: <description>"` with a CONTRACT at
+       the top of the description: 3-8 numbered lines on what you will build,
+       which files or areas, and how the Reviewer can verify each step in a
+       browser.
+     - Continuing a PR: the rebase and init.sh in step 1 are the base check.
+  3. Implement, following AGENTS.md, DECISIONS.md and, for any UI, the locked
      `apps/web/DESIGN.md` and `.agent/COMPONENTS.md`. The design ticket follows
      "Setting the look" in `.agent/DESIGN.md`, with the impeccable skill. API
      change: `packages/contracts` first; /openapi.json must show it. New env var:
      the env schema and .env.example. Use subagents only to read, never for edits.
-  5. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's
+  4. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's
      e2e rules (they say when to tag it `@smoke`). Run only your feature's e2e
      test files and any you changed (`pnpm e2e <file>...`), never the whole
-     suite (`pnpm e2e` with no file): the Reviewer runs that. Walk the steps
-     yourself in the running app. The push in step 6 runs the pre-push hook.
-  6. Commit with Conventional Commits; the hooks must pass. Check your diff
-     against .agent/SECURITY_CHECKLIST.md. If the change is medium or larger
-     (more than about 3 files or 100 lines, a new module or feature, or a
-     refactor), run `/simplify` on the diff and commit the cleanup (the hooks
-     rerun the checks). `crew agent log`, commit, rebase on
-     origin/main, push. After a rebase, update the same branch with `git push
-     --force-with-lease` (crew hook allows it on crew branches only); open a
-     replacement branch and PR only if the lease is refused because someone
-     else pushed to it. Under the contract in the PR description: how you tested,
-     decisions made, and whether `/simplify` ran and what of it you didn't apply. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
+     suite (`pnpm e2e` with no file): the Reviewer runs that. The push in step
+     8 runs the pre-push hook.
+  5. Check your diff against .agent/SECURITY_CHECKLIST.md. If the change is
+     medium or larger (more than about 3 files or 100 lines, a new module or
+     feature, or a refactor), run `/simplify` on the diff and commit the
+     cleanup (the hooks rerun the checks).
+  6. Check the CONTRACT: walk each numbered item yourself in the running app,
+     as the Reviewer will. Each one is met, with how you checked it, or you
+     fix it before going on.
+  7. Commit with Conventional Commits; the hooks must pass. `crew agent log`,
+     commit.
+  8. Rebase on origin/main and push. After a rebase, update the same branch
+     with `git push --force-with-lease` (crew hook allows it on crew branches
+     only); open a replacement branch and PR only if the lease is refused
+     because someone else pushed to it.
+  9. Under the CONTRACT in the PR description: per contract item, met and how
+     you checked it; decisions made; whether `/simplify` ran and what of it
+     you didn't apply.
+ 10. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
+
+## Continuing a PR (after a failed review)
+
+  - Fix only what the defects need. No refactors, renames or cleanups
+    elsewhere: the Reviewer re-reviews only what changed since its last
+    review, and edits beyond the defects make it review everything again. If
+    a fix truly needs code outside the earlier diff, say so in your reply.
+  - Commit each defect's fix on its own: `fix(<id>): defect <k>, <what>`.
+  - If you think a defect is wrong, don't change the code for it: give your
+    reason and evidence in the reply. The Reviewer decides.
+  - Before `gh pr ready`, `gh pr comment <n>` with one line per numbered
+    defect: `<k>: fixed in <sha>` or `<k>: disputed, <why>`.
 
 ## A `fix/` task (from the Lead)
 

@@ -122,7 +122,10 @@ and wait for it to go idle.
    then review again. At most **3 rounds**. Still failing: stop and hand it
    to the user with the latest review.
 6. **Ship.** Verdict PASS: `hc send builder "PASS. Ship it: see the Ship
-   section of your instructions. Report the PR URL to me ..."`.
+   section of your instructions. Report the PR URL to me ..."`. If the
+   builder reports that the pre-push hook failed, treat it as a FAIL: send
+   the builder the hook's output to fix, then review again (it counts as a
+   round).
 7. **Close.** Check the PR exists (`gh pr view <url>`). Write
    `<cycle>/summary.md`, set `state.md` to `step: closed`, and print the
    summary in your terminal:
