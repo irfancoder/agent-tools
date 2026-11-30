@@ -44,9 +44,11 @@ start_team() {
   models_resolve "" # no saved models: a team starts fresh
   require_app
 
-  local repo default home role
+  local repo default home role prefix
   repo="$(git rev-parse --show-toplevel 2>/dev/null)" || die "$PWD isn't a git repo; cd into one"
   default="$(default_branch "$repo")"
+  # Branches are <your GitHub login>/<ticket>-<slug>; your login name without gh.
+  prefix="$(gh api user --jq .login 2>/dev/null || id -un)"
   for role in lead planner builder reviewer; do
     [ -z "$(hc_status "$role")" ] || die "a team is already running (terminal '$role'); hc kill lead ends it"
     hc rm "$role" >/dev/null 2>&1 || true # a finished one from an earlier team keeps the name
@@ -89,7 +91,7 @@ start_team() {
   spawn reviewer helpers "--parent=$lead" --disallowedTools Edit NotebookEdit >/dev/null
   ui_ready reviewer reviewer "${models[reviewer]}" || die "the reviewer didn't start; see the helpers' tab"
 
-  hc send lead "Mode: $mode. Repo: $repo. Default branch: $default. Cycle folders go in: $home/.agent-cycles/. Your helpers: planner, builder, reviewer, all on standby in the helpers' tab. Wait for Irfan: a ticket pasted here, or a goal to agree in chat." >/dev/null
+  hc send lead "Mode: $mode. Repo: $repo. Default branch: $default. Branch prefix: $prefix. Cycle folders go in: $home/.agent-cycles/. Your helpers: planner, builder, reviewer, all on standby in the helpers' tab. Wait for the user: a ticket pasted here, or a goal to agree in chat." >/dev/null
   local standby="STANDBY. Mode: $mode. Your lead is $lead (terminal 'lead'); report to it with hc send $lead. Read your instructions, reply with the one line 'ready', and wait. Don't read the repo or start work until the lead sends you a task."
   for role in planner builder reviewer; do hc send "$role" "$standby" >/dev/null; done
 
