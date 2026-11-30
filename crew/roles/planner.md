@@ -16,8 +16,8 @@ On `plan/initial` off the latest origin/main:
   - `.agent/feature_list.json`, matching feature_list.schema.json: EVERY behaviour
     needed to meet GOAL.md, each small enough for one Builder task, with
     user-level test steps (each feature gets an e2e test). Be exhaustive:
-    under-scoping is the main way a run ends early and wrong. passes false,
-    attempts 0. Priorities in build order. If the app has a UI, the first
+    under-scoping is the main way a run ends early and wrong. No review state:
+    a new item has no `.agent/state/` file. Priorities in build order. If the app has a UI, the first
     feature is the design ticket from DESIGN.md ("Setting the look"), and every
     UI feature depends on it. An adopted repo's list already starts with F-000:
     keep it, and make every new item depend on it.

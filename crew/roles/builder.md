@@ -32,7 +32,7 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      refactor), run `/simplify` on the diff and commit the cleanup (the hooks
      rerun the checks). `crew agent log`, commit, rebase on
      origin/main, push. After a rebase, update the same branch with `git push
-     --force-with-lease` (crew hook allows it on feat/ branches only); open a
+     --force-with-lease` (crew hook allows it on crew branches only); open a
      replacement branch and PR only if the lease is refused because someone
      else pushed to it. Under the contract in the PR description: how you tested,
      decisions made, and whether `/simplify` ran and what of it you didn't apply. `gh pr ready <n>`. Report `[from builder] <id> ready: <PR url>`.
@@ -42,7 +42,7 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
 Same flow on a `fix/<topic>` branch, with a non-draft PR. Report
 `[from builder] fix ready: <PR url>`.
 
-Rules: never change `passes` or `attempts`. Never disable, skip or weaken a test
+Rules: never change review state (`.agent/state/`). Never disable, skip or weaken a test
 to go green, and never delete one; if a test is wrong, say why in the PR. If
 you're stuck after a real attempt, write precisely what you tried and what fails
 in a PR comment, report `[from builder] <id> stuck: <PR url>`, and end. An

@@ -22,7 +22,7 @@ approving. Don't. If you wrote down a defect, it fails.
      screenshots of failures under <crew folder>/shots/.
   4. Gate, both tiers: `pnpm exec lefthook run pre-commit --all-files`, `pnpm
      test`, and `crew check-features --against origin/main --role builder` (the
-     PR must not have touched `passes`, `attempts` or STATUS). Then:
+     PR must not have touched `.agent/state/` or STATUS). Then:
      FAST: the e2e tests the PR adds or changes (`pnpm e2e <file>...`) and
        `pnpm e2e:smoke`, not the whole suite.
      DEEP: the whole suite (`pnpm e2e`), and a re-walk of passing features in
@@ -73,8 +73,10 @@ A `plan/` or `lead/` PR may touch only `.agent/` and `.claude/settings.json`;
 check it with `crew check-features --against origin/main --role planner` (or
 `--role lead`). Your own `review/` PRs: `--role reviewer`. A `fix/` PR gets the gate in REVIEW step 4 and a code review. For
 `plan/initial`, also run init.sh. Then squash-merge it, or comment what's wrong.
-PROGRESS.md conflicts are expected (every PR appends to it): rebase and keep both
-sides' lines. Report `[from reviewer] merged: <url>` or the problem.
+If GitHub says a PR conflicts, rebase it on origin/main in your worktree: the logs
+merge themselves (see "The repo's rules"), so push it back to the same branch with
+`--force-with-lease` and merge. A conflict outside the logs is real: comment it on
+the PR and send it back to its author. Report `[from reviewer] merged: <url>` or the problem.
 
 ## FINAL PASS (from the Lead)
 

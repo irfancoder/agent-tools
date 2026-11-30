@@ -14,6 +14,8 @@ usage() {
                              save its token and protect main if GitHub allows, ready for crew start
   crew adopt [<repo>]        an existing repo: agent-kit adds its layout in a PR, and crew
                              saves its token and protects main; merge the PR, then crew start
+  crew upgrade [<repo>]      an older agent-kit layout: agent-kit moves review state to
+                             .agent/state/ in a PR (crew start and resume need it)
   crew start [<repo>]        open a crew on a repo (default: the current one), with no goal yet:
                              open its space in the Herdr app and agree the goal with the lead;
                              the first time, it asks for the crew's token and protects main
@@ -110,6 +112,31 @@ kit_ready() {
     main_file "$f" >/dev/null || return 1
   done
 }
+# Whether main has agent-kit 0.5's state layout: each feature's review state in
+# .agent/state/<id>.json, and the logs merged line by line. An older project
+# gets it from `crew upgrade`.
+state_ready() {
+  main_file .agent/.gitattributes >/dev/null || return 1
+  main_file "$features" | jq -e 'all(.[]; has("passes") or has("attempts") | not)' >/dev/null 2>&1
+}
+# A feature with no state file: not passed, no attempts.
+no_state='{"passes": false, "attempts": 0}'
+# Each feature's review state, as one object keyed by id: from the files in a
+# checkout (states_here), or on origin's default branch (states_main). One
+# cat or git show for all of them, not a process per file.
+# to_states <path>...: the state files' JSON on stdin, in the order of the paths.
+to_states() { jq -n '[inputs] as $s | [$ARGS.positional, $s] | transpose | map({key: (.[0] | sub(".*/"; "") | sub("\\.json$"; "")), value: .[1]}) | from_entries' --args "$@"; }
+states_here() {
+  local -a f=(); shopt -s nullglob; f=(.agent/state/*.json); shopt -u nullglob
+  if [ ${#f[@]} -eq 0 ]; then echo '{}'; else cat "${f[@]}" | to_states "${f[@]}"; fi
+}
+states_main() {
+  local -a f=()
+  mapfile -t f < <(git -C "$repo" ls-tree --name-only "origin/$default" .agent/state/ 2>/dev/null)
+  if [ ${#f[@]} -eq 0 ]; then echo '{}'; else git -C "$repo" show "${f[@]/#/origin/$default:}" | to_states "${f[@]}"; fi
+}
+# with_state <list JSON> <states JSON>: the list, each item with its passes and attempts.
+with_state() { jq --argjson st "$2" --argjson none "$no_state" 'map(. + $none + ($st[.id] // {}))' <<<"$1"; }
 # How the repo got agent-kit's layout, for the agents' prompts: an adopted repo
 # has agent-kit's rules appended to its own AGENTS.md.
 layout() {
@@ -257,6 +284,7 @@ open_crew() { # open_crew start|resume
 
   git -C "$repo" fetch --quiet origin
   kit_ready || die "$ghname isn't in agent-kit's layout yet (no scripts/env.ts and .agent/ checks on $default). For an existing repo: crew adopt $repo, merge its PR, then crew start."
+  state_ready || die "$ghname has an older agent-kit layout (passes and attempts in feature_list.json). Run crew upgrade $repo, merge its PR, then crew $how."
   # Each crewmate's worktree, on the latest main: a new one, or one an earlier
   # crew left idle (detached, nothing uncommitted). One on a branch, or with
   # changes, holds that crewmate's work, and stays as it is.
@@ -425,14 +453,16 @@ new_project() {
 
 # --- who may change what in .agent/ ---------------------------------------
 # The schema is agent-kit's (`pnpm check:agent`, in the repo's pre-commit hook).
-# This checks only the roles: the Reviewer changes passes and attempts, the
-# Planner adds items and changes their plan fields, the Lead changes STATUS,
-# and nobody deletes an item or rewords one that already exists.
+# This checks only the roles: the Reviewer changes review state (.agent/state/),
+# the Planner adds items and changes their plan fields, the Lead changes STATUS,
+# and nobody deletes an item or rewords one that already exists. Against a ref,
+# it compares with where the branch left it (the merge base), so what main
+# gained since isn't taken for the branch's own change.
 check_features() {
   local against="" role="${CREW_ROLE:-}" src=index
   while [ $# -gt 0 ]; do
     case "$1" in
-      --against) against="$2"; src=HEAD; shift 2 ;;
+      --against) against="$(git merge-base "$2" HEAD)" || die "check-features: no merge base with $2"; src=HEAD; shift 2 ;;
       --role) role="$2"; shift 2 ;;
       --worktree) src=worktree; shift ;;
       *) die "check-features: unknown argument $1" ;;
@@ -450,6 +480,14 @@ check_features() {
   s_new="$(read_at "$src" .agent/STATUS | tr -d '[:space:]')" || true
   s_old="$(read_at "$base" .agent/STATUS | tr -d '[:space:]')" || true
   [ "$role" = lead ] || [ "$s_new" = "$s_old" ] || errors="STATUS: only the lead changes it"
+  local changed
+  case "$src" in
+    index) changed="$(git diff --cached --name-only "$base" -- .agent/state)" ;;
+    worktree) changed="$(git status --porcelain --untracked-files=all -- .agent/state | cut -c4-)" ;;
+    *) changed="$(git diff --name-only "$base" "$src" -- .agent/state)" ;;
+  esac
+  [ "$role" = reviewer ] || [ -z "$changed" ] \
+    || errors+="${errors:+$'\n'}.agent/state: only the reviewer changes review state ($(echo $changed))"
   new="$(read_at "$src" "$features")" || true
   if [ -n "$new" ]; then
     old="$(read_at "$base" "$features" || echo '[]')"
@@ -460,11 +498,8 @@ check_features() {
       | ($o | keys[] | select(. as $k | $ids | index($k) | not) | "\(.): items are never deleted"),
         ($new[] | . as $n | $o[$n.id] as $p
           | (if $p == null then
-               (if $role != "planner" then "\($n.id): only the planner adds items" else empty end),
-               (if $n.passes or $n.attempts != 0 then "\($n.id): a new item starts with passes false and attempts 0" else empty end)
+               (if $role != "planner" then "\($n.id): only the planner adds items" else empty end)
              else
-               (if $role != "reviewer" and ($p.passes != $n.passes or $p.attempts != $n.attempts)
-                  then "\($n.id): only the reviewer changes passes and attempts" else empty end),
                (if ($p | plan) != ($n | plan) then "\($n.id): items are never reworded (description, steps, category, kind)" else empty end),
                (if $role != "planner" and ([$p.depends_on, $p.priority, $p.parallel_ok] != [$n.depends_on, $n.priority, $n.parallel_ok])
                   then "\($n.id): only the planner changes depends_on, priority and parallel_ok" else empty end)
@@ -492,7 +527,7 @@ check_push() { # check_push <the words after `git push`>
   while [ $# -gt 0 ]; do
     a="$1"; shift
     case "$a" in
-      # A lease (after a rebase) is allowed for feat/ branches only; see below.
+      # A lease (after a rebase) is allowed on the crew's own branches only; see below.
       --force-with-lease | --force-with-lease=* | --force-if-includes) lease="$a" ;;
       --force | --mirror | --all | --branches) refuse "git push $a" ;;
       -o | --push-option | --repo | --receive-pack | --exec) shift ;;
@@ -519,7 +554,7 @@ check_push() { # check_push <the words after `git push`>
   done
   [ -n "$lease" ] || return 0
   for dest in "${dests[@]}"; do
-    [[ "$dest" == feat/* ]] || refuse "git push $lease to $dest (a lease is only for your own feat/ branch, after a rebase)"
+    [[ "$dest" =~ ^(feat|fix|plan|lead|review)/ ]] || refuse "git push $lease to $dest (a lease is only for a crew branch, feat/ fix/ plan/ lead/ or review/, after a rebase)"
   done
 }
 
@@ -569,7 +604,13 @@ agent_cmd() {
   cd "$top"
   local list="$features" progress=.agent/PROGRESS.md
   plog() { echo "$(date -u +%Y-%m-%dT%H:%MZ) | $*" >> "$progress"; }
-  save() { local tmp; tmp="$(mktemp)"; jq "$@" "$list" > "$tmp" && mv "$tmp" "$list"; }
+  # A feature's review state, in its own file: every review writing to one shared list
+  # made every open PR conflict there.
+  local state=".agent/state/$id.json"
+  save() { # save <jq args>...: the feature's state file, changed by a jq program
+    local tmp; tmp="$(mktemp)"; mkdir -p .agent/state
+    jq "$@" <<<"$(cat "$state" 2>/dev/null || echo "$no_state")" > "$tmp" && mv "$tmp" "$state"
+  }
   known() { jq -e --arg id "$id" 'any(.[]; .id == $id)' "$list" >/dev/null || die "unknown feature id: ${id:-(none)}"; }
   case "$cmd" in
     status)
@@ -578,24 +619,24 @@ agent_cmd() {
       until="$(paused)"
       if [ -n "$until" ]; then echo "STOP: paused $until"; return 0; fi
       echo "STATUS: $s"
-      jq -r '
+      with_state "$(cat "$list")" "$(states_here)" | jq -r '
         ([.[] | select(.passes) | .id]) as $done
         | ([.[] | select((.passes | not) and all(.depends_on[]; . as $d | $done | index($d)))] | sort_by(.priority)) as $ready
         | "FEATURES: \(length) total, \($done | length) pass",
           "NEXT: \(if $ready[0] then "\($ready[0].id) \($ready[0].description)" else "none" end)",
           "READY: \([$ready[:10][] | .id + (if .parallel_ok then "*" else "" end)] | join(" "))",
-          "RETRYING: \([.[] | select((.passes | not) and .attempts > 0) | "\(.id)(\(.attempts))"] | join(" "))"' "$list"
+          "RETRYING: \([.[] | select((.passes | not) and .attempts > 0) | "\(.id)(\(.attempts))"] | join(" "))"'
       echo "HEAD: $(git log -1 --format='%h %s')"
       echo "RECENT:"; grep -E '^[0-9]{4}-' "$progress" 2>/dev/null | tail -n 5 || true ;;
-    show) jq -e --arg id "$id" 'first(.[] | select(.id == $id))' "$list" || die "unknown feature id: ${id:-(none)}" ;;
+    show) with_state "$(cat "$list")" "$(states_here)" | jq -e --arg id "$id" 'first(.[] | select(.id == $id))' || die "unknown feature id: ${id:-(none)}" ;;
     pass|unpass)
       known
-      save --arg id "$id" --arg cmd "$cmd" 'map(if .id == $id then .passes = ($cmd == "pass") else . end)'
+      save --arg cmd "$cmd" '.passes = ($cmd == "pass")'
       plog "reviewer | $id $cmd${note:+ | $note}" ;;
     fail)
       known
-      save --arg id "$id" 'map(if .id == $id then .attempts += 1 else . end)'
-      s="$(jq --arg id "$id" '.[] | select(.id == $id) | .attempts' "$list")"
+      save '.attempts += 1'
+      s="$(jq .attempts "$state")"
       echo "ATTEMPTS: $s"
       [ "$s" -lt 3 ] || echo REPLAN ;;
     log) [ -n "$id" ] || die "usage: crew agent log '<role> | <ticket> | <what changed> | <what's next>'"; plog "$id${note:+ $note}" ;;
@@ -608,7 +649,7 @@ summary() { # one line: STATUS, passing, retrying
   local s all
   s="$(main_status)"
   [ -f "$home/KICKOFF" ] || s="${s:-?} (no goal agreed yet)"
-  all="$(main_file "$features" || echo '[]')"
+  all="$(with_state "$(main_file "$features" || echo '[]')" "$(states_main)")"
   echo "STATUS ${s:-?}, $(jq -r '"\([.[] | select(.passes)] | length) of \(length) features passing, \([.[] | select((.passes | not) and .attempts > 0)] | length) retrying"' <<<"$all")"
 }
 status_one() {
@@ -820,8 +861,53 @@ start_args() {
 # crew adds what only a crew needs (ensure_ready). The crew starts once the PR
 # is merged, and its first feature, F-000, finishes what agent-kit couldn't.
 # Each step is skipped when it's done, so running it again picks up where it stopped.
+# kit_pr adopt|upgrade [agent-kit options]...: agent-kit's command on its own
+# branch, in a worktree in the crew folder, with --pr. Prints the PR's url.
+kit_pr() {
+  local cmd="$1" branch="agent-kit/$1" wt="$home/$1" out; shift
+  mkdir -p "$home"
+  if [ ! -d "$wt" ]; then
+    if git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+      git -C "$repo" worktree add --quiet "$wt" "$branch"
+    elif git -C "$repo" rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+      git -C "$repo" worktree add --quiet -b "$branch" "$wt" "origin/$branch"
+    else
+      git -C "$repo" worktree add --quiet --no-track -b "$branch" "$wt" "origin/$default"
+    fi
+  fi
+  ui_step "agent-kit $cmd works on $branch and opens the PR" >&2
+  out="$(agent_kit "$cmd" "$wt" --pr "$@" | tee /dev/stderr)" \
+    || die "agent-kit stopped (see above); fix that and run crew $cmd $repo again"
+  git -C "$repo" worktree remove "$wt"
+  sed -n 's/^PROJECT_PR=//p' <<<"$out"
+}
+
+# --- crew upgrade: an older agent-kit layout --------------------------------
+# agent-kit 0.5 moved each feature's review state out of feature_list.json into
+# .agent/state/<id>.json, and merges the logs line by line. agent-kit upgrade
+# makes that change in a PR; crew start and resume refuse the old layout.
+upgrade_repo() {
+  local target="" pr
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -*) die "unknown option $1 (crew help)" ;;
+      *) [ -z "$target" ] || die "crew upgrade takes one repo (got $target and $1)"; target="$1"; shift ;;
+    esac
+  done
+  load "${target:-.}"
+  gh auth status >/dev/null 2>&1 || die "gh isn't signed in: run gh auth login first (agent-kit opens the PR with it)"
+  ui_banner "upgrade · $(basename "$repo") · $ghname"
+  git -C "$repo" fetch --quiet origin
+  kit_ready || die "$ghname isn't in agent-kit's layout at all; crew adopt $repo first"
+  if state_ready; then ui_done "$default already has agent-kit's current layout."; return 0; fi
+  ! running || die "a crew is running on $repo; crew stop $repo first, so nobody writes the old layout meanwhile"
+  pr="$(kit_pr upgrade)" || exit 1
+  ui_done "the upgrade is in ${pr:-a PR on agent-kit/upgrade}."
+  ui_hint "review and merge it, then: crew start $repo (or crew resume $repo)"
+}
+
 adopt_repo() {
-  local target="" kit=() branch=agent-kit/adopt wt out pr=""
+  local target="" kit=() pr=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --title|--brief-file) kit+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -838,24 +924,10 @@ adopt_repo() {
   git -C "$repo" fetch --quiet origin
   if kit_ready; then
     ui_ok "$default already has agent-kit's layout"
+    state_ready || ui_warn "it's an older layout: crew upgrade $repo brings it up to date"
   else
-    wt="$home/adopt"
-    mkdir -p "$home"
-    if [ ! -d "$wt" ]; then
-      if git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
-        git -C "$repo" worktree add --quiet "$wt" "$branch"
-      elif git -C "$repo" rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
-        git -C "$repo" worktree add --quiet -b "$branch" "$wt" "origin/$branch"
-      else
-        git -C "$repo" worktree add --quiet --no-track -b "$branch" "$wt" "origin/$default"
-      fi
-    fi
-    ui_step "agent-kit adds its layout on $branch and opens the PR"
-    out="$(agent_kit adopt "$wt" --pr "${kit[@]}" | tee /dev/stderr)" \
-      || die "agent-kit stopped (see above); fix that and run crew adopt $repo again"
-    pr="$(sed -n 's/^PROJECT_PR=//p' <<<"$out")"
-    git -C "$repo" worktree remove "$wt"
-    ui_ok "agent-kit's layout is in ${pr:-a PR on $branch}"
+    pr="$(kit_pr adopt "${kit[@]}")" || exit 1
+    ui_ok "agent-kit's layout is in ${pr:-a PR on agent-kit/adopt}"
   fi
   ensure_ready "crew adopt $repo"
 
@@ -873,6 +945,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   new) new_project "$@" ;;
   adopt) adopt_repo "$@" ;;
+  upgrade) upgrade_repo "$@" ;;
   start) start_args "$@"; load "${target:-.}"; open_crew start ;;
   resume) start_args "$@"; load "${target:?usage: crew resume <repo>}"; open_crew resume ;;
   stop)

@@ -21,10 +21,16 @@ The project's AGENTS.md is authoritative: its layout, commands, conventions,
 `.agent/` files and rules for agents. Read it when you start a task (not on a
 HEARTBEAT). Use `crew agent` (status, show, pass, unpass, fail, log) rather than
 editing `.agent/` files by hand. On top of AGENTS.md, in this crew:
-  - Only the Reviewer changes `passes` and `attempts`; only the Planner adds
-    feature items; only the Lead changes STATUS. Nobody deletes or rewords an
-    item. A check on every `git commit` refuses what your role may not change
-    (`crew check-features` runs it by hand).
+  - Only the Reviewer changes a feature's review state, `passes` and
+    `attempts`, kept per feature in `.agent/state/<id>.json` (`crew agent pass`,
+    `unpass`, `fail`); only the Planner adds feature items; only the Lead
+    changes STATUS. Nobody deletes or rewords an item. A check on every `git
+    commit` refuses what your role may not change (`crew check-features` runs
+    it by hand).
+  - PROGRESS.md and DECISIONS.md merge line by line (`.agent/.gitattributes`):
+    after `git rebase origin/main` both sides' lines are kept, with no conflict
+    to resolve. Rebase, never merge main into your branch, and push a rebased
+    branch with `git push --force-with-lease`. A conflict anywhere else is real.
   - Blocked features are DECISIONS.md entries starting `Blocked F-<n>:`, written
     by the Lead.
   - In an adopted repo ("layout" under "This crew"), agent-kit's stack isn't
