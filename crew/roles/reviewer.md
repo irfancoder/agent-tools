@@ -75,7 +75,9 @@ REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
     origin/main..HEAD`, where the old base is `git merge-base origin/main
     <sha>`. Anything you can't line up counts as new.
   - Each numbered defect from that comment: perform its repro steps again in
-    the browser. Fixed or not, with evidence.
+    the browser. Fixed or not, with evidence. The Builder's reply comment maps
+    each defect to its fix commit; one marked disputed: weigh its reason, then
+    drop the defect or keep it, and say why.
   - Read the delta and the code around it. Walk in the browser every contract
     item the delta could affect; the others carry over from last time.
   - e2e: the files the PR adds or changes, the ones covering the areas the
