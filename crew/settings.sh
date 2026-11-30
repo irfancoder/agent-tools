@@ -21,6 +21,13 @@ allow=(Read Edit Write Glob Grep WebSearch WebFetch Task Agent TodoWrite)
 # The skills the roles run: the reviewer's /code-review, and /impeccable for
 # design work and design reviews. The builder's /simplify is in its extras.
 for k in code-review impeccable; do allow+=("Skill($k)" "Skill($k *)"); done
+# impeccable's own launcher, which its setup (`<skill dir>/scripts/impeccable
+# context`), detect and shot steps run. The skill dir is an absolute path
+# known only at run time (~/.claude/skills on homenix, .agents/skills in a
+# repo that vendors it), hence the leading *. The bare form is separate: a
+# trailing " *" only matches no arguments when it's the rule's only wildcard.
+# team allows the same two rules (its --settings).
+allow+=("Bash(*skills/impeccable/scripts/impeccable)" "Bash(*skills/impeccable/scripts/impeccable *)")
 
 with git status diff log show fetch switch checkout branch rev-parse add ls-tree "worktree list" \
   commit push rebase restore stash merge-base ls-files rm mv clone
