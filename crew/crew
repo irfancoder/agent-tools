@@ -328,12 +328,12 @@ ensure_ready() { # ensure_ready <the command to run again>
   if [ -f "$tokenfile" ] && ghr api "repos/$ghname" >/dev/null 2>&1; then
     ui_ok "token for $ghname in $tokenfile"
   else
-    local url="https://github.com/settings/personal-access-tokens/new?name=crew-${repo##*/}&description=crew+on+$ghname&target_name=${ghname%/*}&expires_in=90&contents=write&pull_requests=write"
+    local url="https://github.com/settings/personal-access-tokens/new?name=crew-${repo##*/}&description=crew+on+$ghname&target_name=${ghname%/*}&expires_in=90&contents=write&issues=write&pull_requests=write"
     [ ! -f "$tokenfile" ] || ui_warn "the token in $tokenfile can't read $ghname (expired, or another repo's?); make a new one"
     ui_step "the crew needs its own token, for $ghname only"
     ui_hint "1. open $url"
     ui_hint "2. Repository access: Only select repositories, then $ghname"
-    ui_hint "   (Permissions, if the form isn't filled in: Contents and Pull requests, read and write)"
+    ui_hint "   (Permissions, if the form isn't filled in: Contents, Issues and Pull requests, read and write)"
     ui_hint "3. Generate token, and paste it here"
     [ -t 0 ] || die "no terminal to paste into: save the token, one line, to $tokenfile (chmod 600), then run $rerun again"
     local token
