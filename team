@@ -77,10 +77,15 @@ start_team() {
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
+  # impeccable's launcher (its setup, detect and shot steps), which auto mode
+  # would otherwise refuse as an unknown binary that downloads its engine.
+  # Same rules as crew/settings.sh.
+  local allow_impeccable='{"permissions":{"allow":["Bash(*skills/impeccable/scripts/impeccable)","Bash(*skills/impeccable/scripts/impeccable *)"]}}'
   spawn() { # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]
     local role="$1" tab="$2" parent="$3"; shift 3
     hc_spawn "$role" "$home" "$space" "$repo:$tab" "$parent" -- \
-      claude --permission-mode auto --model "${models[$role]}" --append-system-prompt-file "$roles/$role.md" "$@"
+      claude --permission-mode auto --model "${models[$role]}" --settings "$allow_impeccable" \
+        --append-system-prompt-file "$roles/$role.md" "$@"
   }
   lead="$(spawn lead lead --no-parent)"
   ui_ready lead lead "${models[lead]}" || die "the lead didn't start; see it in the app"
