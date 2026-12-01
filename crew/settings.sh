@@ -3,6 +3,9 @@
 # build.sh runs it once per role at build time, for Nix and Homebrew alike.
 # Needs bash 4 and jq.
 set -euo pipefail
+ui_name=crew
+# shellcheck source=../lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh" # for timings_hooks
 role="${1:?usage: settings.sh <lead|planner|builder|reviewer>}"
 
 # The crew runs in dontAsk mode: anything not allowed here (or in the repo's
@@ -75,10 +78,11 @@ deny=(
 # system-wide, but crew terminals don't read the login env).
 # The hook runs before every tool call: it refuses the call while `crew pause`
 # is on, checks feature_list.json before a `git commit`, and refuses a push to
-# main or a force push (see `crew hook`).
+# main or a force push (see `crew hook`). `crew time`, on each message and each
+# turn's end, records how long the role works (see `crew times`).
 list() { jq -cn '$ARGS.positional' --args "$@"; }
-jq -cn --argjson allow "$(list "${allow[@]}")" --argjson deny "$(list "${deny[@]}")" '{
+jq -cn --argjson allow "$(list "${allow[@]}")" --argjson deny "$(list "${deny[@]}")" --argjson timings "$(timings_hooks)" '{
   env: { PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: "1" },
-  hooks: { PreToolUse: [ { hooks: [ { command: "crew hook", type: "command" } ], matcher: "*" } ] },
+  hooks: ({ PreToolUse: [ { hooks: [ { command: "crew hook", type: "command" } ], matcher: "*" } ] } + $timings),
   permissions: { $allow, $deny }
 }'

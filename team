@@ -13,6 +13,7 @@ usage() {
 # Usage
   team start [--mode branch|worktree] [--model <role>=<model>]...
                                         open the team on the current repo, from a terminal in the app
+  team times                            how long each role took, from this repo's timings
   team help                             this help
 
 # Modes
@@ -30,6 +31,8 @@ USAGE
   printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed.")"
 }
 
+this_repo() { git rev-parse --show-toplevel 2>/dev/null || die "$PWD isn't a git repo; cd into one"; }
+
 start_team() {
   local roles="$AGENT_TEAM_ROLES" mode=branch
   while [ $# -gt 0 ]; do
@@ -45,7 +48,7 @@ start_team() {
   require_app
 
   local repo default home role prefix
-  repo="$(git rev-parse --show-toplevel 2>/dev/null)" || die "$PWD isn't a git repo; cd into one"
+  repo="$(this_repo)"
   default="$(default_branch "$repo")"
   # Branches are <your GitHub login>/<ticket>-<slug>; your login name without gh.
   prefix="$(gh api user --jq .login 2>/dev/null || id -un)"
@@ -81,11 +84,16 @@ start_team() {
   # impeccable's launcher (its setup, detect and shot steps), which auto mode
   # would otherwise refuse as an unknown binary that downloads its engine.
   # Same rules as crew/settings.sh.
-  local allow_impeccable='{"permissions":{"allow":["Bash(*skills/impeccable/scripts/impeccable)","Bash(*skills/impeccable/scripts/impeccable *)"]}}'
+  # The timing hooks (team time, on each message and each turn's end) write
+  # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
+  local settings timings
+  timings="$(timings_file "$(main_checkout "$repo")")"
+  settings="$(jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
+    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}')"
   spawn() { # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]
     local role="$1" tab="$2" parent="$3"; shift 3
     hc_spawn "$role" "$home" "$space" "$repo:$tab" "$parent" -- \
-      claude --permission-mode auto --model "${models[$role]}" --settings "$allow_impeccable" \
+      env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "${models[$role]}" --settings "$settings" \
         --append-system-prompt-file "$roles/$role.md" "$@"
   }
   lead="$(spawn lead lead --no-parent)"
@@ -107,6 +115,8 @@ start_team() {
 cmd="${1:-}"; shift || true
 case "$cmd" in
   start) start_team "$@" ;;
+  time) time_hook ;;
+  times) timings_report "$(main_checkout "$(this_repo)")" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try team help)" ;;
 esac

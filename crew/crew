@@ -28,6 +28,7 @@ usage() {
   crew remove <repo>         delete a stopped crew: its databases, worktrees and ports
   crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
                              (--stop ends it, --reset wipes its data and seeds it again)
+  crew times [<repo>]        how long each role took, waits for review and fixes (from this machine's timings)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
   crew unpause               lift a pause; heartbeats carry on
 
@@ -38,6 +39,7 @@ usage() {
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
   crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
+  crew time                  Claude Code UserPromptSubmit and Stop hook: one line to the role's timings
 
 # crew adopt options
   --title <title> --brief-file <path|->   go to agent-kit adopt
@@ -174,11 +176,13 @@ pause() { # pause [<ISO UTC>]
     [ "$(date -u +%Y-%m-%dT%H:%M)" \< "$until" ] || die "$until UTC has passed (it's $(date -u +%H:%M) UTC now); give a later time, or nothing to pause until crew unpause"
   fi
   mkdir -p "$cfg"; echo "$until" > "$cfg/pause"
+  pauses_log pause "$until"
   ui_ok "Every crew is paused $(paused). Working agents stop at their next step."
   ui_hint "crew unpause lifts it."
 }
 unpause() {
   rm -f "$cfg/pause"
+  pauses_log unpause
   ui_ok "Every crew is unpaused; the next heartbeat wakes each lead."
 }
 
@@ -262,6 +266,7 @@ write_launchers() {
       printf '#!/usr/bin/env bash\n'
       printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_ROLE "$r" CREW_DEFAULT "$default" \
         GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
+      printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$r" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
       k=0
       for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
         url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
@@ -971,6 +976,8 @@ case "$cmd" in
   preview-run) load "${1:?}"; preview_run ;;
   check-features) check_features "$@" ;;
   hook) hook ;;
+  time) time_hook ;;
+  times) load "${1:-.}"; timings_report "$repo" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try crew help)" ;;
 esac
