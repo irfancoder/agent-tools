@@ -57,7 +57,7 @@ In a terminal in the Herdr app, `cd` into the repo and run `reka start`. ux gets
 - **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, prototype included, which `team`'s lead takes as a ticket.
 - **direction**: the app's overall look. The handoff is `DESIGN.md`; the token files are left for whoever builds it.
 
-How it goes: ux asks about the problem and shows you a UX plan to approve. It then runs impeccable's concept round in a `design/<id>` worktree: you compare concepts on impeccable's decision page, steer or re-roll, and lock one. ux builds the locked concept as one standalone `index.html` (the repo's tokens copied in, every state behind a switcher, no dev server, no app code), screenshots it against the plan, and asks you to approve it before writing the handoff.
+How it goes: ux asks about the problem and shows you a UX plan to approve. It then runs impeccable's concept round in a `design/<id>` worktree: you compare concepts on impeccable's decision page, steer or re-roll, and lock one. ux builds the locked concept as one standalone `index.html` (the repo's tokens copied in, every state behind a switcher, no dev server, no app code), screenshots it against the plan, and asks you to approve it before writing the handoff. The pull request shows the approved screens in its description, desktop and, where the layout changes, phone.
 
 Each design's session files (brief, UX plan, the prototype, screenshots and ux's `state.md`) go in `~/.herdr/worktrees/<repo>/.reka/<id>/`, never in the repo. A new ux finds an unfinished session there and offers to carry on with it.
 
