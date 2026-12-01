@@ -6,6 +6,8 @@ Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) 
 - **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
 - **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`. Only its lead asks you anything. Once the goal is agreed, a question that only you can answer also arrives as a `needs-decision` issue; the feature waits for your answer, in the lead's terminal or on the issue, while the crew carries on with the rest.
 
+**Designs.** [`.design/`](docs/design-format.md) is a format for a UI design settled before any code is written: screens, states, copy and checks, kept in the repo for an engineer, any coding agent or `team`'s lead to build from. A design CLI, `reka`, will write it; it isn't built yet.
+
 ## Install
 
 On a Mac with Homebrew (each brings `herdr-wt` with it):
