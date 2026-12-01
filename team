@@ -34,8 +34,6 @@ USAGE
   printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed.")"
 }
 
-this_repo() { git rev-parse --show-toplevel 2>/dev/null || die "$PWD isn't a git repo; cd into one"; }
-
 start_team() {
   local roles="$AGENT_TEAM_ROLES" mode=branch
   while [ $# -gt 0 ]; do
@@ -57,9 +55,8 @@ start_team() {
   prefix="$(gh api user --jq .login 2>/dev/null || id -un)"
   # The terminals are team-<repo>-<role>, labelled team=<repo>: one team per
   # repo, any number of repos. (A crew's are <repo>-<role>, so they don't clash.)
-  local slug t running; slug="$(repo_slug "$main")" t="team-$slug-"
-  running="$(hc ls --label "team=$slug" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || true)"
-  [ "${running:-0}" = 0 ] || die "a team is already running on this repo; hc kill ${t}lead ends it"
+  local slug t; slug="$(repo_slug "$main")" t="team-$slug-"
+  ! hc_running "team=$slug" || die "a team is already running on this repo; hc kill ${t}lead ends it"
 
   if [ "$mode" = branch ]; then
     # Agents run in the repo; handoff files in <repo>/.agent-cycles/, excluded locally from git.
@@ -85,15 +82,11 @@ start_team() {
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
-  # impeccable's launcher (its setup, detect and shot steps), which auto mode
-  # would otherwise refuse as an unknown binary that downloads its engine.
-  # Same rules as crew/settings.sh.
   # The timing hooks (team time, on each message and each turn's end) write
   # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
   local settings timings
   timings="$(timings_file "$main")"
-  settings="$(jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
-    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}')"
+  settings="$(agent_settings)"
   # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]:
   # start it, wait until it's ready, and print its address.
   spawn() {

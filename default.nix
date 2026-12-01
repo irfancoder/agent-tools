@@ -1,4 +1,4 @@
-# team, crew and herdr-wt: Claude Code agent teams as herdr-core (hc)
+# team, crew, reka and herdr-wt: Claude Code agent teams as herdr-core (hc)
 # terminals, so every agent shows in the Herdr app. Built for NixOS (homenix
 # imports this file) and macOS (this repo's flake: #agent-tools, or just #team).
 # Homebrew builds team from the same build.sh (irfancoder/homebrew-tools). They
@@ -8,6 +8,9 @@
 #   crew   a self-driving lead, planner, builder and reviewer on an agent-kit
 #          project: you agree a goal with the lead and it runs to DONE or
 #          BLOCKED on its own, woken by a heartbeat. Roles in ./crew/roles.
+#   reka   ux, ui, a critic and design variants: you agree a UX plan, pick
+#          from rendered designs, and get a .design/ handoff to build from.
+#          Roles in ./reka/roles; the format in ./docs/design-format.md.
 # From the machine, not this package: hc (installed by the Herdr app), claude,
 # pnpm (crew new) and tailscale (crew serve). See README.md.
 {
@@ -64,12 +67,14 @@ let
   herdr-wt = mkTool "herdr-wt" [ ./herdr-wt ] [ git coreutils gnused jq ];
   team = mkTool "team" [ ./team ./roles ] [ herdr-wt git jq coreutils gnused gnugrep ];
   crew = mkTool "crew" [ ./crew ] [ herdr-wt gh git jq coreutils gnused gnugrep gawk lsof nodejs_24 ];
+  reka = mkTool "reka" [ ./reka ./docs/design-format.md ] [ herdr-wt gh git jq coreutils gnused gnugrep lsof ];
 in
-# homenix installs all three; team and crew are also packages of their own
-# (the flake's packages.<system>.team and .crew), so a machine can have one.
+# homenix installs them all; team, crew and reka are also packages of their
+# own (the flake's packages.<system>.team, .crew and .reka), so a machine can
+# have one.
 symlinkJoin {
   name = "agent-tools";
-  paths = [ herdr-wt team crew ];
-  passthru = { inherit herdr-wt team crew; };
-  meta.description = "team and crew: Claude Code agent teams in the Herdr app";
+  paths = [ herdr-wt team crew reka ];
+  passthru = { inherit herdr-wt team crew reka; };
+  meta.description = "team, crew and reka: Claude Code agent teams in the Herdr app";
 }

@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# reka: Claude Code agents that settle a UI design before anyone codes it, as
+# hc terminals in the Herdr app named reka-<repo>-<role>, one reka per repo:
+#   the ux tab: ux, the UX specialist, full screen. Tell it what you want designed.
+#   the helpers' tab: ui | critic, on standby, ux's children.
+#   the variants' tab: variant-1 | variant-2 | ..., on standby, ui's children.
+# ux agrees a UX plan with you; ui has the variants build it in different
+# directions; the critic scores them; you pick one; ui writes it up as a
+# .design/ handoff (see docs/design-format.md) on a design/<id> pull request.
+# Run it from a terminal in the Herdr app, on the machine that has the repo.
+# `hc kill reka-<repo>-ux` (or closing ux) ends them all.
+# (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
+# REKA_ROLES and REKA_FORMAT.)
+ui_name=reka ui_accent="213 207 201 165"
+# Opus throughout: the design is the whole product here, and the variants'
+# taste is what you're choosing between.
+model_roles="ux ui variant critic" lead_role=ux
+models=([ux]=opus [ui]=opus [variant]=opus [critic]=opus)
+
+usage() {
+  ui_help "a UX plan, rival designs, your pick · then a ticket to build from" <<'USAGE'
+# Usage
+  reka start [--variants <n>] [--model <role>=<model>]...
+                                        open reka on the current repo (one per repo), from a terminal in the app
+  reka times                            how long each role took, from this repo's timings
+  reka version                          the installed version (also -v, --version)
+  reka help                             this help
+
+# How it goes
+  1. Tell ux what you want designed. It asks, then shows you a UX plan to approve.
+  2. ui gives each variant a different direction; each builds and screenshots it.
+  3. The critic scores them; ux opens a page comparing them, and you pick.
+  4. ui writes the design up and opens a design/<id> pull request:
+     feature     .design/<id>/: a design inside the app's existing look
+     direction   DESIGN.md and the tokens: the app's overall look
+  Variants work in throwaway worktrees in ~/.herdr/worktrees/<repo>/; your
+  checkout is left alone.
+
+# Options
+  --variants <n>   how many designs to explore at once, 2 to 4 (default 3)
+
+# Models
+  per machine in ~/.config/agent-tools/models ("variant sonnet" lines), or for
+  one start with --model. Here now:
+USAGE
+  models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The agents")"
+  ui_roles
+  printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote. Best on an app whose dev server runs.")"
+}
+
+start_reka() {
+  local n=3
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --variants) n="${2:?--variants needs a number}"; shift 2 ;;
+      --variants=*) n="${1#--variants=}"; shift ;;
+      --model|--model=*) take_model "$@"; shift "$took" ;;
+      *) die "unknown argument: $1 (try reka help)" ;;
+    esac
+  done
+  [[ "$n" =~ ^[2-4]$ ]] || die "--variants must be 2, 3 or 4"
+  models_resolve "" # no saved models: each start is fresh
+  require_app
+
+  local repo main default home name
+  repo="$(this_repo)" main="$(main_checkout "$repo")"
+  default="$(default_branch "$repo")"
+  local slug t; slug="$(repo_slug "$main")" t="reka-$slug-"
+  ! hc_running "reka=$slug" || die "reka is already running on this repo; hc kill ${t}ux ends it"
+
+  # Agents run in <worktrees dir>/<repo>/, so the design worktree and the
+  # variants' worktrees are all inside their folder. Session files (plans,
+  # screenshots, scores, questions) go in .reka/ there, never in the repo.
+  home="$(herdr-wt dir "$repo")"
+  require_trust "$home" "$(dirname "$home")"
+  mkdir -p "$home/.reka"
+
+  ui_banner "$(basename "$repo") · $n variants · default branch $default"
+  local space ux ui settings timings variants i
+  space="$(my_space)"
+  [ -n "$space" ] || space="$(hc_id sp "reka:$repo")"
+  timings="$(timings_file "$main")"
+  settings="$(agent_settings)"
+  # start <name> <role> <tab> <parent option> [extra claude args...]: start
+  # terminal reka-<repo>-<name> and wait until it's ready. Prints its address.
+  # Each variant has its own name for the timings, and the variant role's
+  # prompt and model.
+  start() {
+    local name="$1" role="$2" tab="$3" parent="$4" addr; shift 4
+    addr="$(hc_spawn "$t$name" "$home" "$space" "$repo:reka-$tab" "$parent" --label "reka=$slug" --label "role=$role" -- \
+      env "AGENT_TOOLS_ROLE=$name" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "${models[$role]}" --settings "$settings" \
+        --append-system-prompt-file "$REKA_ROLES/$role.md" "$@")"
+    ui_ready "$role" "$t$name" "${models[$role]}" >&2 || die "$name didn't start; see the $tab tab in the app"
+    echo "$addr"
+  }
+  # Only ux asks you anything; the others send it their questions.
+  ux="$(start ux ux ux --no-parent)"
+  ui="$(start ui ui helpers "--parent=$ux" --disallowedTools AskUserQuestion)"
+  start critic critic helpers "--parent=$ux" --disallowedTools Edit NotebookEdit AskUserQuestion >/dev/null
+  for ((i = 1; i <= n; i++)); do
+    start "variant-$i" variant variants "--parent=$ui" --disallowedTools AskUserQuestion >/dev/null
+  done
+
+  # Helpers are cleared between sessions, so ux passes on in each task message
+  # what they need; these first messages only get them ready.
+  variants="$(seq -f 'variant-%g' -s ' ' 1 "$n")"
+  hc send "${t}ux" "Repo: $repo. Default branch: $default. Worktrees folder: $home. Sessions go in: $home/.reka/. The design format: $REKA_FORMAT. Terminal prefix: $t. Your helpers: ${t}ui and ${t}critic (helpers' tab); ui directs ${t}variant-1 to ${t}variant-$n (variants' tab). Wait for the user to tell you what they want designed." >/dev/null
+  for name in ui critic $variants; do
+    hc send "$t$name" "STANDBY. You are $name. Read your instructions, reply with the one line 'ready', and wait for a task." >/dev/null
+  done
+
+  ui_done "reka is up." "In the ux tab, tell $(ui_role ux) what you want designed."
+  ui_hint "hc kill ${t}ux ends it."
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  start) start_reka "$@" ;;
+  time) time_hook ;;
+  times) timings_report "$(main_checkout "$(this_repo)")" ;;
+  version|-v|--version) echo "reka $(ui_version)" ;;
+  ""|-h|--help|help) usage ;;
+  *) die "unknown command: $cmd (try reka help)" ;;
+esac

@@ -2,9 +2,13 @@
 
 Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) app, so you can watch every agent there.
 
-- **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names. Only the lead asks you anything: when a helper needs your input (the planner shaping a UI, say), its questions come to you through the lead.
+- **`team`** opens four Claude Code agents for a repo: a **lead** you give the work to, and its **planner**, **builder** and **reviewer**. You paste a ticket into the lead, or tell it what you want, or point it at an approved design in the repo's [`.design/`](docs/design-format.md) folder, which it takes as the ticket. It asks one question at a time, shows you the ticket it will work from, and takes it to an open pull request. It works on any git repo with a GitHub remote, using whatever checks the repo's `CLAUDE.md` or `AGENTS.md` names. Only the lead asks you anything: when a helper needs your input (the planner shaping a UI, say), its questions come to you through the lead.
 - **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
 - **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`. Only its lead asks you anything. Once the goal is agreed, a question that only you can answer also arrives as a `needs-decision` issue; the feature waits for your answer, in the lead's terminal or on the issue, while the crew carries on with the rest.
+
+- **`reka`** settles a UI design before anyone codes it. You agree a UX plan with **ux**, the UX specialist. **ui** gives each of two to four **variants** a different direction; each builds it for real in a throwaway worktree and screenshots every state. The **critic** scores them, and you pick one from a page comparing them side by side. ui then writes it up and opens a `design/<id>` pull request. Only ux asks you anything.
+
+**Designs.** [`.design/`](docs/design-format.md) is the format `reka` writes: a UI design's screens, states, copy and checks, kept in the repo for an engineer, any coding agent or `team`'s lead to build from.
 
 ## Install
 
@@ -17,6 +21,8 @@ brew install irfancoder/tools/team
 ```bash
 brew install irfancoder/tools/crew
 ```
+
+`reka` isn't in the Homebrew tap yet; install it with Nix.
 
 With Nix, any of them:
 
@@ -43,6 +49,17 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 **Models.** The builder runs Sonnet; the lead, planner and reviewer run Opus. To change that, add lines like `builder opus` to `~/.config/agent-tools/models`, or pass `--model builder=opus` to one start.
 
 **Timings.** Each agent records when it gets a message and when it finishes a turn, in `~/.local/state/agent-tools/<repo>/timings.jsonl` on your machine, never in the repo. `team times` (or `crew times <repo>`) shows how long each role spends per kind of task, how busy each is, how long a finished build waits for review and a failed review waits for its fix, and each ticket from first task to last. Waits and tickets leave out `crew pause` time.
+
+## Using reka
+
+In a terminal in the Herdr app, `cd` into the repo and run `reka start` (`--variants 2` to `4`; 3 by default). ux gets a tab of its own, ui and the critic share a second, and the variants a third. Its terminals are named `reka-<repo>-<role>`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends them all. Tell ux what you want designed, in one of two modes:
+
+- **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, which `team`'s lead takes as a ticket.
+- **direction**: the app's overall look. The handoff is `DESIGN.md` and the token files.
+
+Variants work in `~/.herdr/worktrees/<repo>/reka-<id>-v<k>`, on local branches that are never pushed and are removed once the pull request is open. Each design's session files (brief, UX plan, directions, screenshots, critique, the comparison page and ux's `state.md`) go in `~/.herdr/worktrees/<repo>/.reka/<id>/`, never in the repo. A new ux finds an unfinished session there and offers to carry on with it.
+
+Every role runs Opus, since the variants' taste is what you're choosing between. Change it as for `team` (`variant sonnet` in `~/.config/agent-tools/models`, or `--model variant=sonnet`). `reka times` shows its timings.
 
 ## How it's built
 

@@ -81,6 +81,11 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
      app's existing components (its Radix-based dialog, popover, select) is
      correct, not legacy; don't ask to replace them.
    - Check it in the browser at desktop and phone widths, and by keyboard.
+   - **From a design** (the UI brief points to a `.design/` design): compare
+     the running screens with its screenshots and Copy, state by state. A
+     deviation that no answered question file in the cycle folder approves is
+     must-fix. Check its `status` is `built` in both `design.md` and
+     `INDEX.md`.
    If impeccable or modern-web-guidance isn't available, say so under "Not
    verified" and review the UI by hand. Verify each finding yourself, as
    with /code-review.
