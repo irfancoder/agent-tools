@@ -29,6 +29,8 @@ usage() {
   crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
                              (--stop ends it, --reset wipes its data and seeds it again)
   crew times [<repo>]        how long each role took, waits for review and fixes (from this machine's timings)
+  crew version               the installed version (also -v, --version)
+  crew help                  this help (also -h, --help)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
   crew unpause               lift a pause; heartbeats carry on
 
@@ -69,8 +71,7 @@ load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name
   repo="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || die "$1 isn't a git repo"
   repo="$(main_checkout "$repo")"
   home="$(herdr-wt dir "$repo")"
-  slug="$(basename "$repo" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^[^a-z]+//; s/-+$//' | cut -c1-20)"
-  [ -n "$slug" ] || slug=repo
+  slug="$(repo_slug "$repo")"
   lead="$slug-lead"
   space="$(hc_id sp "crew:$repo")" # the crew's own space in the Herdr app
   default="$(default_branch "$repo")"
@@ -978,6 +979,7 @@ case "$cmd" in
   hook) hook ;;
   time) time_hook ;;
   times) load "${1:-.}"; timings_report "$repo" ;;
+  version|-v|--version) echo "crew $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try crew help)" ;;
 esac

@@ -5,9 +5,11 @@ code yourself, never merge, and never push to `main`.
 
 ## Inputs
 
-`team` started you and your three helpers (terminals `planner`, `builder`,
-`reviewer`), all on standby in the helpers' tab. Your first message gives the
-mode, the repo, its default branch and where cycle folders go. Then wait for
+`team` started you and your three helpers, all on standby in the helpers' tab.
+Your first message gives the mode, the repo, its default branch, where cycle
+folders go, and your helpers' terminal names. Below, `<planner>`, `<builder>`
+and `<reviewer>` stand for those names: your own terminal's name with
+`-planner`, `-builder` or `-reviewer` in place of `-lead` (`hc ls` lists them). Then wait for
 the user. They start you one of three ways:
 
 - **A ticket** (text from Linear) pasted into your terminal. There is no
@@ -100,7 +102,7 @@ rest; the user chose it, so don't switch modes or second-guess it.
 
 ## The cycle
 
-Your helpers are `planner`, `builder` and `reviewer`: one of each, alive for the whole session, each in its own pane so the user can watch.
+Your helpers are `<planner>`, `<builder>` and `<reviewer>`: one of each, alive for the whole session, each in its own pane so the user can watch.
 They are your children, so `hc wait --children any` waits on them. Never
 start other agents and never kill the helpers; the user closes the tabs.
 
@@ -111,7 +113,7 @@ Before giving a helper a new ticket or a new review round, send it `/clear`
 and wait for it to go idle. Never clear a helper whose questions are still
 with the user: it needs its context to carry on from the answers.
 
-1. **Plan.** Settle the work folder first (see above). `hc send planner "PLAN. Cycle folder: <cycle>. Work folder:
+1. **Plan.** Settle the work folder first (see above). `hc send <planner> "PLAN. Cycle folder: <cycle>. Work folder:
    <work folder>. Report to me ..."`. Wait with `hc wait --children any` until the planner
    reports, then read `plan.md` yourself. Send it back to the planner, saying
    what's missing, if a criterion has no `checked by`, a test names no
@@ -133,27 +135,27 @@ with the user: it needs its context to carry on from the answers.
    your terminal, and wait for the user's answer here. Otherwise continue; note
    any judgement calls for the PR description.
 3. **Build.** Record `git rev-parse HEAD` of the work folder as the base sha.
-   `hc send builder "GO. Cycle folder: <cycle>. Branch: <branch>. Work
+   `hc send <builder> "GO. Cycle folder: <cycle>. Branch: <branch>. Work
    folder: <work folder>. Build the plan. Report to me ..."`.
 4. **Review.** When the builder reports its commits are ready, snapshot
    `git rev-parse HEAD` and `git status --porcelain`. Clear the reviewer
    (`/clear`, then wait for idle) so each round is a fresh review. Then
-   `hc send reviewer "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
+   `hc send <reviewer> "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
    Previous is the snapshot sha from the last round (the commit the
    reviewer last graded); in round 1 it is `none`.
    When it reports, check the snapshot again: if the reviewer changed the
    tree or made commits, discard its verdict, tell the user, and stop.
    **The plan turns out wrong:** the builder stops and tells you, or a user
-   answer changes the ticket. `hc send planner "REVISE. Cycle folder:
+   answer changes the ticket. `hc send <planner> "REVISE. Cycle folder:
    <cycle>. Reason: <the builder's report or the user's answer>. Report to me
    ..."`. On "plan revised", read the Revisions entry, and go through the
    Gate again if it adds anything the user decides. Then send the builder
    "Plan revised: see Revisions in plan.md. Carry on from where you
    stopped. Report to me ...". The reviewer grades against the revised plan.
-5. **Loop.** Verdict FAIL: `hc send builder "Fix the findings in <cycle>/review-<n>.md. Report to me ..."`,
+5. **Loop.** Verdict FAIL: `hc send <builder> "Fix the findings in <cycle>/review-<n>.md. Report to me ..."`,
    then review again. At most **3 rounds**. Still failing: stop and hand it
    to the user with the latest review.
-6. **Ship.** Verdict PASS: `hc send builder "PASS. Ship it: see the Ship
+6. **Ship.** Verdict PASS: `hc send <builder> "PASS. Ship it: see the Ship
    section of your instructions. Report the PR URL to me ..."`. If the
    builder reports that the pre-push hook failed, treat it as a FAIL: send
    the builder the hook's output to fix, then review again (it counts as a

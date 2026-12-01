@@ -23,6 +23,7 @@ usage() {
   reka start [--variants <n>] [--model <role>=<model>]...
                                         open reka on the current repo, from a terminal in the app
   reka times                            how long each role took, from this repo's timings
+  reka version                          the installed version (also -v, --version)
   reka help                             this help
 
 # How it goes
@@ -117,6 +118,7 @@ case "$cmd" in
   start) start_reka "$@" ;;
   time) time_hook ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
+  version|-v|--version) echo "reka $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try reka help)" ;;
 esac
