@@ -168,7 +168,8 @@ disagrees and say what you found, then pick up at that step.
    chosen look with `/impeccable document`, from the locked world and the
    approved prototype. Don't change the app's theme, token or font files:
    that's for whoever builds it, from `DESIGN.md`. The prototype and its
-   screenshots stay in the session; say where in the pull request.
+   screenshots stay in the session (step 7 shows some in the pull request
+   without merging them); say where in the pull request.
 
    Then check each item above is done and matches the design format, and
    every screenshot `design.md` links exists; fix what's wrong. Commit with the repo's commit convention
@@ -180,6 +181,25 @@ disagrees and say what you found, then pick up at that step.
    `brief.md`), the concept the user locked and why, the concepts they passed
    over in a line each, the open items from `check.md`, the decisions you made
    without the user, and what wasn't verified.
+
+   End the description with a `## Screenshots` section showing the new
+   design: each screen's default state at desktop width, then the phone shot
+   of each screen whose layout changes at 390px, each under a one-line
+   caption. GitHub only shows images that are in the repo, so link each at
+   a pushed commit:
+   `![<caption>](https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true)`,
+   with `<owner>/<repo>` from `gh repo view --json nameWithOwner -q .nameWithOwner`.
+   - **feature mode**: the images are in `.design/<id>/screens/`; `<sha>` is
+     the pushed `HEAD`. Add a line pointing to that folder for the other
+     states.
+   - **direction mode**: the screenshots aren't part of the change, so before
+     `gh pr create`, commit the chosen ones to `.reka-screens/` on their own,
+     push, and use that commit's sha. Then remove the folder in a second
+     commit and push again: the links keep working, and the images don't
+     reach the default branch.
+   Check each image path exists at its sha
+   (`gh api "repos/<owner>/<repo>/contents/<path>?ref=<sha>" --silent`) and
+   fix any that don't.
 8. **Close.** Check the PR exists (`gh pr view <url>`). Write
    `<session>/summary.md`, set `state.md` to `step: closed`, and print in
    your terminal:
