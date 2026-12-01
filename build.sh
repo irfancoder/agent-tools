@@ -9,6 +9,7 @@
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
 #   reka       reka-roles/     ux's prompt
 #              design-format.md  the .design/ format its agents write
+#              REKA_IMPECCABLE  the tested impeccable version, from reka/IMPECCABLE_VERSION
 # team, crew and reka call herdr-wt, so it must be on --path or built alongside.
 #
 # build.sh <out> <tool>... [--bash <path>] [--path <dirs>] [--prefix <dir>]
@@ -73,7 +74,8 @@ for t in "${tools[@]}"; do
     reka)
       mkdir -p "$data/reka-roles" && cp -R "$here/reka/roles/." "$data/reka-roles/"
       cp "$here/docs/design-format.md" "$data/design-format.md"
-      tool reka "$here/reka/reka" "$version" "REKA_ROLES=$share/reka-roles" "REKA_FORMAT=$share/design-format.md"
+      tool reka "$here/reka/reka" "$version" "REKA_ROLES=$share/reka-roles" "REKA_FORMAT=$share/design-format.md" \
+        "REKA_IMPECCABLE=$(<"$here/reka/IMPECCABLE_VERSION")"
       ;;
   esac
 done

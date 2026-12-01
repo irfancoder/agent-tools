@@ -9,7 +9,7 @@
 # Run it from a terminal in the Herdr app, on the machine that has the repo.
 # `hc kill reka-<repo>-ux` (or closing ux) ends it.
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
-# REKA_ROLES and REKA_FORMAT.)
+# REKA_ROLES, REKA_FORMAT and REKA_IMPECCABLE.)
 ui_name=reka ui_accent="213 207 201 165"
 model_roles="ux" lead_role=ux
 models=([ux]=opus) # Opus: the design is the whole product here.
@@ -19,6 +19,8 @@ usage() {
 # Usage
   reka start [--model ux=<model>]       open reka on the current repo (one per repo), from a terminal in the app
   reka times                            how long it took, from this repo's timings
+  reka impeccable                       the impeccable skill's installed and tested versions
+  reka impeccable use <ver|tested|latest>  install that impeccable version for Claude Code
   reka version                          the installed version (also -v, --version)
   reka help                             this help
 
@@ -42,6 +44,37 @@ USAGE
   printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote. Needs the impeccable skill.")"
 }
 
+# impeccable: the skill reka's ux agent runs. reka pins the version it was
+# tested with and warns when the installed one differs; it never installs on
+# its own, only with `reka impeccable use`.
+impeccable_dir="$HOME/.claude/skills/impeccable"
+impeccable_tested="${REKA_IMPECCABLE:-}"
+impeccable_installed() { # the version in SKILL.md's frontmatter (top level, or under metadata: before 4.12); empty if not installed
+  sed -n '/^ *version: */{s///p;q;}' "$impeccable_dir/SKILL.md" 2>/dev/null || true
+}
+
+impeccable_cmd() {
+  case "${1:-}" in
+    "")
+      local installed; installed="$(impeccable_installed)"
+      ui_kv installed "${installed:-none}"
+      ui_kv tested "${impeccable_tested:-unknown}"
+      ;;
+    use)
+      local ver="${2:-}"
+      case "$ver" in
+        "") die "usage: reka impeccable use <ver|tested|latest>" ;;
+        tested) ver="$impeccable_tested"; [ -n "$ver" ] || die "this build of reka has no tested impeccable version" ;;
+      esac
+      command -v npx >/dev/null || die "reka impeccable use needs npx (Node.js)"
+      ui_step "Installing impeccable@$ver for Claude Code (was $(impeccable_installed || true))"
+      npx -y "impeccable@$ver" install --global --providers=claude --force
+      ui_ok "impeccable $(impeccable_installed) installed"
+      ;;
+    *) die "unknown argument: $1 (try reka help)" ;;
+  esac
+}
+
 start_reka() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -51,8 +84,11 @@ start_reka() {
   done
   models_resolve "" # no saved models: each start is fresh
   require_app
-  [ -x "$HOME/.claude/skills/impeccable/scripts/impeccable" ] \
-    || die "reka needs the impeccable skill in ~/.claude/skills/impeccable (https://impeccable.style)"
+  [ -x "$impeccable_dir/scripts/impeccable" ] \
+    || die "reka needs the impeccable skill in ~/.claude/skills/impeccable: reka impeccable use tested"
+  local installed; installed="$(impeccable_installed)"
+  [ -z "$impeccable_tested" ] || [ "$installed" = "$impeccable_tested" ] \
+    || ui_warn "impeccable ${installed:-(unknown version)} is installed; reka was tested with $impeccable_tested (reka impeccable use tested)"
 
   local repo main default home
   repo="$(this_repo)" main="$(main_checkout "$repo")"
@@ -87,6 +123,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   start) start_reka "$@" ;;
   time) time_hook ;;
+  impeccable) impeccable_cmd "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   version|-v|--version) echo "reka $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
