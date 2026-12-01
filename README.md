@@ -52,7 +52,7 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 
 ## Using reka
 
-In a terminal in the Herdr app, `cd` into the repo and run `reka start`. ux gets a tab of its own, in a terminal named `reka-<repo>-ux`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends it. It needs the [impeccable](https://impeccable.style) skill in `~/.claude/skills/impeccable`. Tell ux what you want designed, in one of two modes:
+In a terminal in the Herdr app, `cd` into the repo and run `reka start`. ux gets a tab of its own, in a terminal named `reka-<repo>-ux`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends it. It needs the [impeccable](https://impeccable.style) skill in `~/.claude/skills/impeccable`, at the version reka was tested with (`reka/IMPECCABLE_VERSION`). `reka impeccable` shows the installed and tested versions; `reka impeccable use tested` (or `latest`, or a version number) installs one, with the machine's `npx`. `reka start` warns when they differ, but never installs on its own. Tell ux what you want designed, in one of two modes:
 
 - **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, prototype included, which `team`'s lead takes as a ticket.
 - **direction**: the app's overall look. The handoff is `DESIGN.md`; the token files are left for whoever builds it.
