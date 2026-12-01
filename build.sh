@@ -7,7 +7,7 @@
 #   team       roles/          the role prompts
 #   crew       crew-roles/     each role's prompt: the preamble, then the role
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
-#   reka       reka-roles/     the role prompts
+#   reka       reka-roles/     ux's prompt
 #              design-format.md  the .design/ format its agents write
 # team, crew and reka call herdr-wt, so it must be on --path or built alongside.
 #

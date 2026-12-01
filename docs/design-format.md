@@ -16,7 +16,8 @@ tokens to use, and how to check the result. It doesn't say **how**: which
 files to change and in what order is for whoever builds it.
 
 `reka`'s `direction` mode, which sets the app's overall look, doesn't use this
-format. It writes `DESIGN.md` and the token files directly.
+format. It writes `DESIGN.md`, and leaves the token files to whoever builds
+the look.
 
 ## Layout
 

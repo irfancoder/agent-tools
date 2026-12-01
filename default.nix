@@ -8,9 +8,10 @@
 #   crew   a self-driving lead, planner, builder and reviewer on an agent-kit
 #          project: you agree a goal with the lead and it runs to DONE or
 #          BLOCKED on its own, woken by a heartbeat. Roles in ./crew/roles.
-#   reka   ux, ui, a critic and design variants: you agree a UX plan, pick
-#          from rendered designs, and get a .design/ handoff to build from.
-#          Roles in ./reka/roles; the format in ./docs/design-format.md.
+#   reka   one ux agent: you agree a UX plan, lock a concept on impeccable's
+#          decision page, approve a standalone prototype, and get a .design/
+#          handoff to build from. Its prompt in ./reka/roles; the format in
+#          ./docs/design-format.md.
 # From the machine, not this package: hc (installed by the Herdr app), claude,
 # pnpm (crew new) and tailscale (crew serve). See README.md.
 {
@@ -67,7 +68,7 @@ let
   herdr-wt = mkTool "herdr-wt" [ ./herdr-wt ] [ git coreutils gnused jq ];
   team = mkTool "team" [ ./team ./roles ] [ herdr-wt git jq coreutils gnused gnugrep ];
   crew = mkTool "crew" [ ./crew ] [ herdr-wt gh git jq coreutils gnused gnugrep gawk lsof nodejs_24 ];
-  reka = mkTool "reka" [ ./reka ./docs/design-format.md ] [ herdr-wt gh git jq coreutils gnused gnugrep lsof ];
+  reka = mkTool "reka" [ ./reka ./docs/design-format.md ] [ herdr-wt gh git jq coreutils gnused gnugrep ];
 in
 # homenix installs them all; team, crew and reka are also packages of their
 # own (the flake's packages.<system>.team, .crew and .reka), so a machine can
