@@ -49,8 +49,8 @@ USAGE
 # its own, only with `reka impeccable use`.
 impeccable_dir="$HOME/.claude/skills/impeccable"
 impeccable_tested="${REKA_IMPECCABLE:-}"
-impeccable_installed() { # the version in SKILL.md's frontmatter; empty if not installed
-  sed -n '/^  version: */{s///p;q;}' "$impeccable_dir/SKILL.md" 2>/dev/null || true
+impeccable_installed() { # the version in SKILL.md's frontmatter (top level, or under metadata: before 4.12); empty if not installed
+  sed -n '/^ *version: */{s///p;q;}' "$impeccable_dir/SKILL.md" 2>/dev/null || true
 }
 
 impeccable_cmd() {
@@ -68,7 +68,7 @@ impeccable_cmd() {
       esac
       command -v npx >/dev/null || die "reka impeccable use needs npx (Node.js)"
       ui_step "Installing impeccable@$ver for Claude Code (was $(impeccable_installed || true))"
-      npx -y "impeccable@$ver" install --global --force
+      npx -y "impeccable@$ver" install --global --providers=claude --force
       ui_ok "impeccable $(impeccable_installed) installed"
       ;;
     *) die "unknown argument: $1 (try reka help)" ;;
