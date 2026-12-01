@@ -8,8 +8,11 @@ ui_name=crew
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh" # for timings_hooks
 role="${1:?usage: settings.sh <lead|planner|builder|reviewer>}"
 
-# The crew runs in dontAsk mode: anything not allowed here (or in the repo's
-# own .claude/settings.json) is refused, so nothing waits on an approval.
+# The planner, builder and reviewer run in dontAsk mode: anything not allowed
+# here (or in the repo's own .claude/settings.json) is refused, so nothing
+# waits on an approval. The lead runs in auto mode, so it can put a decision
+# to the owner (AskUserQuestion), and auto mode's classifier judges what isn't
+# allowed here instead of refusing it outright.
 # Managed settings (homenix's claude-code.nix) still apply on top. These
 # rules keep agents on the expected path and stop accidents; they aren't a
 # security boundary (node or pnpm can run anything). The boundary is the
@@ -69,7 +72,12 @@ deny=(
   "Bash(git push origin HEAD:main:*)" "Bash(*--no-verify*)"
   "Bash(gh api:*)" "Bash(gh repo:*)" "Bash(gh secret:*)" "Bash(gh auth:*)" "Bash(sudo:*)"
   "Bash(hc run:*)" "Bash(hc kill:*)" "Bash(hc rm:*)" "Bash(hc server:*)"
-  "Read(~/.config/crew/**)" "Read(./.env)" "Read(./.env.*)"
+  "Read(~/.config/crew/**)"
+  # The usual env files with secrets in them, but not .env.example (or
+  # .sample, .template), which the builder updates when it adds a variable.
+  # A deny can't carve out an exception, so the secret ones are listed.
+  "Read(./.env)" "Read(./.env.local)" "Read(./.env.*.local)" "Read(./.env.dev)" "Read(./.env.development)"
+  "Read(./.env.test)" "Read(./.env.staging)" "Read(./.env.prod)" "Read(./.env.production)"
 )
 [ "$role" = lead ] || deny+=(AskUserQuestion)
 
