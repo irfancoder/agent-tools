@@ -22,9 +22,9 @@ ui_accent_c() { ui_c "1;38;5;${ui_accent%% *}" "$*"; }
 ui_banner() { # ui_banner <tagline>
   if [ -n "${ui_bannered:-}" ]; then printf '\n%s %s\n\n' "$(ui_accent_c '──')" "$(ui_bold "$1")"; return; fi
   ui_bannered=1
-  # Only the letters of "crew" and "team".
-  local -A top=([c]='▄▀▀' [r]='█▀▄' [e]='██▀' [w]='█   █' [t]='▀█▀' [a]='▄▀▄' [m]='█▄ ▄█')
-  local -A bot=([c]='▀▄▄' [r]='█▀▄' [e]='█▄▄' [w]='▀▄▀▄▀' [t]=' █ ' [a]='█▀█' [m]='█ ▀ █')
+  # Only the letters of "crew", "team" and "reka".
+  local -A top=([c]='▄▀▀' [r]='█▀▄' [e]='██▀' [w]='█   █' [t]='▀█▀' [a]='▄▀▄' [m]='█▄ ▄█' [k]='█▄▀')
+  local -A bot=([c]='▀▄▄' [r]='█▀▄' [e]='█▄▄' [w]='▀▄▀▄▀' [t]=' █ ' [a]='█▀█' [m]='█ ▀ █' [k]='█ █')
   local colours=() i l sgr line1="" line2=""
   read -ra colours <<<"$ui_accent"
   for ((i = 0; i < ${#ui_name}; i++)); do
@@ -35,19 +35,25 @@ ui_banner() { # ui_banner <tagline>
   printf '\n  %s\n  %s  %s\n\n' "$line1" "$line2" "$(ui_dim "$1")"
 }
 
-# The four roles, each with its own mark and colour.
+# The roles, each with its own mark and colour: the one you talk to (◆),
+# the ones that plan (●), make (▲) and judge (■).
 ui_role() { # ui_role <role> [width]: its mark and name, coloured, padded to width
   local sgr text
   case "$1" in
-    lead) sgr='1;35' text="◆ $1" ;;
+    lead|ux) sgr='1;35' text="◆ $1" ;;
     planner) sgr='1;34' text="● $1" ;;
-    builder) sgr='1;32' text="▲ $1" ;;
-    reviewer) sgr='1;33' text="■ $1" ;;
+    ui) sgr='1;36' text="● $1" ;;
+    builder|variant*) sgr='1;32' text="▲ $1" ;;
+    reviewer|critic) sgr='1;33' text="■ $1" ;;
     *) sgr=0 text="$1" ;;
   esac
   ui_c "$sgr" "$(printf "%-${2:-0}s" "$text")"
 }
-ui_roles() { printf '  %s  %s  %s  %s\n' "$(ui_role lead)" "$(ui_role planner)" "$(ui_role builder)" "$(ui_role reviewer)"; }
+ui_roles() { # this tool's roles (model_roles), in order
+  local r line=""
+  for r in $model_roles; do line+="$(ui_role "$r")  "; done
+  printf '  %s\n' "${line%  }"
+}
 # A status (Herdr's agent states, systemd's unit states), coloured by what it
 # means for you.
 ui_state() {
@@ -114,6 +120,7 @@ default_branch() { # default_branch <repo>: origin's default branch, main if unk
   echo "${d#origin/}"
 }
 main_checkout() { git -C "$1" worktree list --porcelain | sed -n '1s/^worktree //p'; } # names the repo
+this_repo() { git rev-parse --show-toplevel 2>/dev/null || die "$PWD isn't a git repo; cd into one"; }
 # Claude asks whether to trust a folder it hasn't seen, and the answer covers
 # everything below it (a git repo only covers that repo). Agents can't wait on
 # that, so check a plain folder (a crew's, or team's worktree folder) first.
@@ -190,12 +197,15 @@ ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1" 12) $(ui_dim "$3")" $!; } #
 # tokens and whose work the hooks, e2e and an Opus reviewer all check. Then
 # ~/.config/agent-tools/models ("<role> <model>" lines) for this machine, then
 # --model <role>=<model> for one start. Aliases (opus, sonnet) follow new versions.
+# A tool with other roles (reka) sets model_roles (their order on screen),
+# models and lead_role (the one you talk to) after this.
+model_roles="lead planner builder reviewer" lead_role=lead
 declare -A models=([lead]=opus [planner]=opus [builder]=sonnet [reviewer]=opus)
 models_set() { # models_set <role>=<model>...
   local kv
   for kv in "$@"; do
     [[ "$kv" == *=?* ]] && [ -n "${models[${kv%%=*}]+x}" ] \
-      || die "a model is <role>=<model>, the role being lead, planner, builder or reviewer (got: $kv)"
+      || die "a model is <role>=<model>, the role being one of: $model_roles (got: $kv)"
     models[${kv%%=*}]="${kv#*=}"
   done
 }
@@ -213,13 +223,16 @@ models_resolve() {
   [ -z "${1:-}" ] || models_from "$1"
   models_set "${picks[@]}"
 }
-models_save() { local r; for r in lead planner builder reviewer; do echo "$r ${models[$r]}"; done > "$1"; }
-models_line() { printf 'lead %s, planner %s, builder %s, reviewer %s' "${models[lead]}" "${models[planner]}" "${models[builder]}" "${models[reviewer]}"; }
-models_from() { # models_from [file]: its "<role> <model>" lines, if it exists (default: this machine's)
+models_save() { local r; for r in $model_roles; do echo "$r ${models[$r]}"; done > "$1"; }
+models_line() { local r line=""; for r in $model_roles; do line+="$r ${models[$r]}, "; done; printf %s "${line%, }"; }
+# models_from [file]: its "<role> <model>" lines, if it exists (default: this
+# machine's, which all the tools share, so a role of another tool is skipped).
+models_from() {
   local f="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/models}" r m
   [ -f "$f" ] || return 0
   while read -r r m _; do
     case "$r" in ""|"#"*) continue ;; esac
+    [ -n "${models[$r]+x}" ] || continue
     models_set "$r=$m"
   done < "$f"
 }
@@ -236,6 +249,14 @@ timings_file() { echo "$(timings_dir)/$(basename "$1")/timings.jsonl"; } # timin
 timings_hooks() {
   jq -cn --arg c "$ui_name time" '{hooks: [{type: "command", command: $c}]} as $h
     | {UserPromptSubmit: [$h], Stop: [$h]}'
+}
+# agent_settings: team's and reka's agents' Claude Code settings: the timing
+# hooks, and impeccable's launcher allowed (its setup, detect and shot steps),
+# which auto mode would otherwise refuse as an unknown binary that downloads
+# its engine. Same rules as crew/settings.sh.
+agent_settings() {
+  jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
+    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}'
 }
 # `<tool> time`, the hook itself: the hook's JSON on stdin, one line out to the
 # file. It prints nothing (a UserPromptSubmit hook's output goes into the
@@ -272,7 +293,7 @@ timings_report() {
   [ -s "$f" ] || die "no timings yet for $(basename "$1") ($f): they start with the next $ui_name start"
   pauses="$(timings_dir)/pauses.jsonl"
   [ -f "$pauses" ] || pauses=/dev/null
-  jq -nr --arg tool "$ui_name" --slurpfile pauses "$pauses" -f <(timings_jq) "$f"
+  jq -nr --arg tool "$ui_name" --arg lead "$lead_role" --slurpfile pauses "$pauses" -f <(timings_jq) "$f"
 }
 timings_jq() {
   cat <<'JQ'
@@ -292,13 +313,16 @@ def paused($a; $b; $w): [$w[] | ([$b, .to] | min) - ([$a, .from] | max) | select
 # What a message starts, by role, or null if it starts nothing new.
 def task($role):
   (. // "") as $m | ($m | sub("^\\[from [a-z]+\\]\\s*"; "")) as $t
-  | if $role == "lead" then
+  | if $role == $lead then
       if $t | startswith("HEARTBEAT") then {kind: "heartbeat"}
       elif $m | test("^\\[from ") then {kind: "report"}
       else {kind: "owner"} end
     else
-      # crew: "BUILD F-3", "REVIEW <url>", ...; team: "GO. Cycle folder: <cycle>. ..."
-      ($t | capture("^(?<k>BUILD|REVIEW|MERGE|RE-PLAN) (?<s>\\S+)")
+      # crew: "BUILD F-3", "REVIEW <url>", ...; team: "GO. Cycle folder: <cycle>. ...";
+      # reka: "EXPLORE. Session: <session>. ...", "VARIANT 2. Session: ..."
+      ($t | capture("^(?<k>EXPLORE|VARIANT|REWORK|CRITIQUE|HANDOFF)\\b.*Session: (?<s>\\S+)")
+        | {kind: (.k | ascii_downcase), subj: (.s | rtrimstr(".") | base)})
+      // ($t | capture("^(?<k>BUILD|REVIEW|MERGE|RE-PLAN) (?<s>\\S+)")
         | {kind: (.k | ascii_downcase), subj: (.s | rtrimstr("."))})
       // ($t | capture("^(?<k>PLAN|REVISE|GO|ROUND)\\b.*Cycle folder: (?<s>\\S+)")
         | {kind: ({PLAN: "plan", REVISE: "plan", GO: "build"}[.k] // "review"), subj: (.s | base)})
@@ -306,14 +330,14 @@ def task($role):
       // ({"STANDBY": {kind: "standby"}, "PLAN THE PROJECT": {kind: "plan", subj: "project"},
            "FINAL PASS": {kind: "final pass"}, "PASS. Ship it": {kind: "ship"}}
           | to_entries | map(select(.key as $k | $t | startswith($k)) | .value) | first)
-      // (if $m | startswith("[from lead]") then {kind: "other"} else null end)
+      // (if $m | startswith("[from \($lead)]") then {kind: "other"} else null end)
     end;
 
 windows as $w
 | [inputs | select(.tool == $tool)] | sort_by(.ts) as $ev
 | if ($ev | length) == 0 then "No \($tool) timings yet.\n" | halt_error(0) else . end
 # PR url -> ticket, from builders' "<id> ready: <url>" reports to the lead.
-| ([$ev[] | select(.role == "lead") | .msg // ""
+| ([$ev[] | select(.role == $lead) | .msg // ""
     | capture("(?<id>[A-Za-z]+-[0-9]+) ready: (?<url>https://\\S+)") | {(.url): .id}] | add // {}) as $prs
 # Turns, then tasks, per role.
 | [$ev | group_by(.role)[] | .[0].role as $role

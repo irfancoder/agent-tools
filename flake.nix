@@ -1,9 +1,9 @@
 {
-  description = "team and crew: Claude Code agent teams in the Herdr app";
+  description = "team, crew and reka: Claude Code agent teams in the Herdr app";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  # nix profile add github:irfancoder/agent-tools        # all three
+  # nix profile add github:irfancoder/agent-tools        # all of them
   # nix profile add github:irfancoder/agent-tools#team   # or one of them
   # homenix imports default.nix with its own nixpkgs instead (a non-flake input).
   outputs =
@@ -15,7 +15,7 @@
     {
       packages = forSystems (pkgs: rec {
         agent-tools = pkgs.callPackage ./default.nix { };
-        inherit (agent-tools) team crew herdr-wt;
+        inherit (agent-tools) team crew reka herdr-wt;
         default = agent-tools;
       });
     };
