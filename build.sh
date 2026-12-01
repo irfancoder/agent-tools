@@ -7,7 +7,9 @@
 #   team       roles/          the role prompts
 #   crew       crew-roles/     each role's prompt: the preamble, then the role
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
-# team and crew call herdr-wt, so it must be on --path or built alongside.
+#   reka       reka-roles/     the role prompts
+#              design-format.md  the .design/ format its agents write
+# team, crew and reka call herdr-wt, so it must be on --path or built alongside.
 #
 # build.sh <out> <tool>... [--bash <path>] [--path <dirs>] [--prefix <dir>]
 #   --bash   the interpreter for the shebang (default: /usr/bin/env bash). It
@@ -19,7 +21,7 @@
 # Needs jq at build time for crew.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage="usage: build.sh <out> <herdr-wt|team|crew>... [--bash <path>] [--path <dirs>] [--prefix <dir>]"
+usage="usage: build.sh <out> <herdr-wt|team|crew|reka>... [--bash <path>] [--path <dirs>] [--prefix <dir>]"
 out="${1:?$usage}"; shift
 interp="/usr/bin/env bash" path="" prefix="" tools=()
 while [ $# -gt 0 ]; do
@@ -27,7 +29,7 @@ while [ $# -gt 0 ]; do
     --bash) interp="${2:?}"; shift 2 ;;
     --path) path="${2:?}"; shift 2 ;;
     --prefix) prefix="${2:?}"; shift 2 ;;
-    herdr-wt|team|crew) tools+=("$1"); shift ;;
+    herdr-wt|team|crew|reka) tools+=("$1"); shift ;;
     *) echo "build.sh: unknown argument: $1" >&2; echo "$usage" >&2; exit 1 ;;
   esac
 done
@@ -66,6 +68,11 @@ for t in "${tools[@]}"; do
         bash "$here/crew/settings.sh" "$r" > "$data/crew-settings/$r.json"
       done
       tool crew "$here/crew/crew" "CREW_ROLES=$share/crew-roles" "CREW_SETTINGS=$share/crew-settings"
+      ;;
+    reka)
+      mkdir -p "$data/reka-roles" && cp -R "$here/reka/roles/." "$data/reka-roles/"
+      cp "$here/docs/design-format.md" "$data/design-format.md"
+      tool reka "$here/reka/reka" "REKA_ROLES=$share/reka-roles" "REKA_FORMAT=$share/design-format.md"
       ;;
   esac
 done

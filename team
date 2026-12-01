@@ -31,8 +31,6 @@ USAGE
   printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed.")"
 }
 
-this_repo() { git rev-parse --show-toplevel 2>/dev/null || die "$PWD isn't a git repo; cd into one"; }
-
 start_team() {
   local roles="$AGENT_TEAM_ROLES" mode=branch
   while [ $# -gt 0 ]; do
@@ -81,15 +79,11 @@ start_team() {
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
-  # impeccable's launcher (its setup, detect and shot steps), which auto mode
-  # would otherwise refuse as an unknown binary that downloads its engine.
-  # Same rules as crew/settings.sh.
   # The timing hooks (team time, on each message and each turn's end) write
   # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
   local settings timings
   timings="$(timings_file "$(main_checkout "$repo")")"
-  settings="$(jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
-    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}')"
+  settings="$(agent_settings)"
   spawn() { # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]
     local role="$1" tab="$2" parent="$3"; shift 3
     hc_spawn "$role" "$home" "$space" "$repo:$tab" "$parent" -- \
