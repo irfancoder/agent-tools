@@ -33,7 +33,7 @@ nix profile add github:irfancoder/agent-tools#team
 
 ## Using team
 
-In a terminal in the Herdr app, `cd` into the repo and run `team start`. The lead gets a tab of its own, and the helpers sit side by side in a second tab. `hc kill lead` ends all four.
+In a terminal in the Herdr app, `cd` into the repo and run `team start`. The lead gets a tab of its own, and the helpers sit side by side in a second tab. The terminals are named `team-<repo>-lead`, `-planner`, `-builder` and `-reviewer`, so each repo can have a team of its own at the same time; `hc kill team-<repo>-lead` ends all four.
 
 - **`--mode branch`** (default): each ticket gets a branch in the repo's own checkout, which must be clean and which you can't use meanwhile.
 - **`--mode worktree`**: each ticket gets its own worktree, opened as its own space in the app. Your checkout is left alone.

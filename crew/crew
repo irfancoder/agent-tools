@@ -69,8 +69,7 @@ load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name
   repo="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || die "$1 isn't a git repo"
   repo="$(main_checkout "$repo")"
   home="$(herdr-wt dir "$repo")"
-  slug="$(basename "$repo" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^[^a-z]+//; s/-+$//' | cut -c1-20)"
-  [ -n "$slug" ] || slug=repo
+  slug="$(repo_slug "$repo")"
   lead="$slug-lead"
   space="$(hc_id sp "crew:$repo")" # the crew's own space in the Herdr app
   default="$(default_branch "$repo")"

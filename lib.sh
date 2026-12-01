@@ -109,6 +109,12 @@ ui_help() {
 }
 
 # --- shared checks --------------------------------------------------------
+# repo_slug <repo>: its folder name, lower case, letters, digits and dashes,
+# at most 20: what its terminals are named after.
+repo_slug() {
+  local s; s="$(basename "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^[^a-z]+//; s/-+$//' | cut -c1-20)"
+  echo "${s:-repo}"
+}
 default_branch() { # default_branch <repo>: origin's default branch, main if unknown
   local d; d="$(git -C "$1" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
   echo "${d#origin/}"
