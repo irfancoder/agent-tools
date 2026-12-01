@@ -52,7 +52,7 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 
 ## Using reka
 
-In a terminal in the Herdr app, `cd` into the repo and run `reka start` (`--variants 2` to `4`; 3 by default). ux gets a tab of its own, ui and the critic share a second, and the variants a third. `hc kill ux` ends them all. Tell ux what you want designed, in one of two modes:
+In a terminal in the Herdr app, `cd` into the repo and run `reka start` (`--variants 2` to `4`; 3 by default). ux gets a tab of its own, ui and the critic share a second, and the variants a third. Its terminals are named `reka-<repo>-<role>`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends them all. Tell ux what you want designed, in one of two modes:
 
 - **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, which `team`'s lead takes as a ticket.
 - **direction**: the app's overall look. The handoff is `DESIGN.md` and the token files.
