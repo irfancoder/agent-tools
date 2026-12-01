@@ -42,6 +42,8 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 
 **Models.** The builder runs Sonnet; the lead, planner and reviewer run Opus. To change that, add lines like `builder opus` to `~/.config/agent-tools/models`, or pass `--model builder=opus` to one start.
 
+**Timings.** Each agent records when it gets a message and when it finishes a turn, in `~/.local/state/agent-tools/<repo>/timings.jsonl` on your machine, never in the repo. `team times` (or `crew times <repo>`) shows how long each role spends per kind of task, how busy each is, how long a finished build waits for review and a failed review waits for its fix, and each ticket from first task to last. Waits and tickets leave out `crew pause` time.
+
 ## How it's built
 
 `build.sh` puts `lib.sh` in front of each script and writes its data (role prompts, and crew's settings from `crew/settings.sh`) to `share/agent-tools`. `default.nix` and the Homebrew formula in [irfancoder/homebrew-tools](https://github.com/irfancoder/homebrew-tools) both run it:
