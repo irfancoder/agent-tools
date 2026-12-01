@@ -6,7 +6,7 @@ Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) 
 - **`herdr-wt`** makes a worktree in `~/.herdr/worktrees/<repo>/<branch-slug>` and opens it as a space in the app. `team` uses it.
 - **`crew`** is a self-driving team for repos in [agent-kit](https://github.com/irfancoder/agent-kit)'s layout. See `crew help`. Only its lead asks you anything. Once the goal is agreed, a question that only you can answer also arrives as a `needs-decision` issue; the feature waits for your answer, in the lead's terminal or on the issue, while the crew carries on with the rest.
 
-- **`reka`** settles a UI design before anyone codes it. You agree a UX plan with **ux**, the UX specialist. **ui** gives each of two to four **variants** a different direction; each builds it for real in a throwaway worktree and screenshots every state. The **critic** scores them, and you pick one from a page comparing them side by side. ui then writes it up and opens a `design/<id>` pull request. Only ux asks you anything.
+- **`reka`** settles a UI design before anyone codes it. You agree a UX plan with **ux**, the UX specialist, then pick a concept on [impeccable](https://impeccable.style)'s decision page. ux turns the concept you lock into a clickable prototype of every screen and state, and once you approve it, writes it up and opens a `design/<id>` pull request. It's one agent, and it never touches the app's code.
 
 **Designs.** [`.design/`](docs/design-format.md) is the format `reka` writes: a UI design's screens, states, copy and checks, kept in the repo for an engineer, any coding agent or `team`'s lead to build from.
 
@@ -52,14 +52,16 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 
 ## Using reka
 
-In a terminal in the Herdr app, `cd` into the repo and run `reka start` (`--variants 2` to `4`; 3 by default). ux gets a tab of its own, ui and the critic share a second, and the variants a third. Its terminals are named `reka-<repo>-<role>`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends them all. Tell ux what you want designed, in one of two modes:
+In a terminal in the Herdr app, `cd` into the repo and run `reka start`. ux gets a tab of its own, in a terminal named `reka-<repo>-ux`: one reka per repo, and it can run alongside a `team` on the same repo. `hc kill reka-<repo>-ux` ends it. It needs the [impeccable](https://impeccable.style) skill in `~/.claude/skills/impeccable`. Tell ux what you want designed, in one of two modes:
 
-- **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, which `team`'s lead takes as a ticket.
-- **direction**: the app's overall look. The handoff is `DESIGN.md` and the token files.
+- **feature**: a design inside the app's existing look. The handoff is `.design/<id>/`, prototype included, which `team`'s lead takes as a ticket.
+- **direction**: the app's overall look. The handoff is `DESIGN.md`; the token files are left for whoever builds it.
 
-Variants work in `~/.herdr/worktrees/<repo>/reka-<id>-v<k>`, on local branches that are never pushed and are removed once the pull request is open. Each design's session files (brief, UX plan, directions, screenshots, critique, the comparison page and ux's `state.md`) go in `~/.herdr/worktrees/<repo>/.reka/<id>/`, never in the repo. A new ux finds an unfinished session there and offers to carry on with it.
+How it goes: ux asks about the problem and shows you a UX plan to approve. It then runs impeccable's concept round in a `design/<id>` worktree: you compare concepts on impeccable's decision page, steer or re-roll, and lock one. ux builds the locked concept as one standalone `index.html` (the repo's tokens copied in, every state behind a switcher, no dev server, no app code), screenshots it against the plan, and asks you to approve it before writing the handoff.
 
-Every role runs Opus, since the variants' taste is what you're choosing between. Change it as for `team` (`variant sonnet` in `~/.config/agent-tools/models`, or `--model variant=sonnet`). `reka times` shows its timings.
+Each design's session files (brief, UX plan, the prototype, screenshots and ux's `state.md`) go in `~/.herdr/worktrees/<repo>/.reka/<id>/`, never in the repo. A new ux finds an unfinished session there and offers to carry on with it.
+
+ux runs Opus. Change it as for `team` (`ux sonnet` in `~/.config/agent-tools/models`, or `--model ux=sonnet`). `reka times` shows its timings.
 
 ## How it's built
 

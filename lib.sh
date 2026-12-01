@@ -42,9 +42,8 @@ ui_role() { # ui_role <role> [width]: its mark and name, coloured, padded to wid
   case "$1" in
     lead|ux) sgr='1;35' text="◆ $1" ;;
     planner) sgr='1;34' text="● $1" ;;
-    ui) sgr='1;36' text="● $1" ;;
-    builder|variant*) sgr='1;32' text="▲ $1" ;;
-    reviewer|critic) sgr='1;33' text="■ $1" ;;
+    builder) sgr='1;32' text="▲ $1" ;;
+    reviewer) sgr='1;33' text="■ $1" ;;
     *) sgr=0 text="$1" ;;
   esac
   ui_c "$sgr" "$(printf "%-${2:-0}s" "$text")"
@@ -331,7 +330,7 @@ def task($role):
       else {kind: "owner"} end
     else
       # crew: "BUILD F-3", "REVIEW <url>", ...; team: "GO. Cycle folder: <cycle>. ...";
-      # reka: "EXPLORE. Session: <session>. ...", "VARIANT 2. Session: ..."
+      # reka, from when it had helpers (old timings): "EXPLORE. Session: <session>. ...", "VARIANT 2. Session: ..."
       ($t | capture("^(?<k>EXPLORE|VARIANT|REWORK|CRITIQUE|HANDOFF)\\b.*Session: (?<s>\\S+)")
         | {kind: (.k | ascii_downcase), subj: (.s | rtrimstr(".") | base)})
       // ($t | capture("^(?<k>BUILD|REVIEW|MERGE|RE-PLAN) (?<s>\\S+)")
