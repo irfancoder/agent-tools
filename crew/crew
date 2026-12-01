@@ -274,8 +274,11 @@ write_launchers() {
         printf 'export GIT_CONFIG_KEY_%s=%q GIT_CONFIG_VALUE_%s=%q\n' "$k" "${kv%%=*}" "$k" "${kv#*=}"
         k=$((k + 1))
       done
-      printf 'cd %q && exec claude --permission-mode dontAsk --model %q --settings %q --add-dir %q --append-system-prompt-file %q\n' \
-        "$home/wt-$r" "${models[$r]}" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
+      # The lead asks the owner for decisions, so it runs in auto mode; the
+      # others in dontAsk (see crew/settings.sh).
+      mode=dontAsk; [ "$r" = lead ] && mode=auto
+      printf 'cd %q && exec claude --permission-mode %q --model %q --settings %q --add-dir %q --append-system-prompt-file %q\n' \
+        "$home/wt-$r" "$mode" "${models[$r]}" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
     )
   done
 }
