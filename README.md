@@ -52,4 +52,4 @@ Branches are named `<your GitHub login>/<ticket>-<slug>`. Each ticket's handoff 
 ./build.sh <out> team herdr-wt --bash <bash 4+> --path <dirs to put first on PATH>
 ```
 
-To release: tag `vX.Y.Z` here, then update `url` and `sha256` in the tap's `team`, `crew` and `herdr-wt` formulae.
+To release: set `VERSION` to `X.Y.Z` (what `team version` and `crew version` print) and merge it, tag `vX.Y.Z` here, then update `url` and `sha256` in the tap's `team`, `crew` and `herdr-wt` formulae.

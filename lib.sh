@@ -89,11 +89,14 @@ ui_wait() {
   if [ "$rc" = 0 ]; then ui_ok "$label"; else ui_fail "$label"; fi
   return "$rc"
 }
+# ui_version: the release this build came from (build.sh sets AGENT_TOOLS_VERSION
+# from VERSION); "dev" when the script runs unbuilt.
+ui_version() { echo "v${AGENT_TOOLS_VERSION:-dev}"; }
 # ui_help <tagline> <<'EOF' ... EOF: the banner, then a help text in which
 # "  cmd args  description" lines (two spaces end the command) get the command
 # in bold, "# Heading" lines become headings, and deeper-indented lines are dim.
 ui_help() {
-  ui_banner "$1"
+  ui_banner "$1 · $(ui_version)"
   local line
   while IFS= read -r line; do
     if [[ "$line" == '# '* ]]; then

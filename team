@@ -16,7 +16,8 @@ usage() {
                                         open the team on the current repo, from a terminal in the app;
                                         one team per repo, and teams on other repos alongside
   team times                            how long each role took, from this repo's timings
-  team help                             this help
+  team version                          the installed version (also -v, --version)
+  team help                             this help (also -h, --help)
 
 # Modes
   branch     (default) each ticket gets a branch in the repo's own checkout,
@@ -121,6 +122,7 @@ case "$cmd" in
   start) start_team "$@" ;;
   time) time_hook ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
+  version|-v|--version) echo "team $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try team help)" ;;
 esac
