@@ -106,7 +106,9 @@ these to the steps above:
   - Carry its acceptance criteria into yours, in its wording, each with its
     `checked by`. Use its copy exactly.
   - Check whether the code under its `covers` has changed since its `base`:
-    `git log <base>..HEAD -- <the files behind those screens>`. Where a change
+    `git log <base>..HEAD -- <the files behind those screens>` (if `base`
+    isn't in the history, compare the design with those screens as they are
+    now, and say so in the plan). Where a change
     breaks something the design depends on, or something in it can't be built
     as specified, ask the user (see "Questions for the user"). Never plan a
     quiet deviation.

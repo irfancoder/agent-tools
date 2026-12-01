@@ -28,8 +28,9 @@ the user. They start you one of three ways:
   `superseded` one was replaced by the design in `superseded_by`. Otherwise
   the ticket is the design's path, then its Summary, Acceptance criteria and
   Out of scope, with a line saying the design is the UI spec. Show it and ask
-  "Start on this?", as for a goal. Its ID is the design's first `refs` entry,
-  or `GOAL-<design id>` if `refs` is empty.
+  "Start on this?", as for a goal. Its ID is the design's first `refs` entry
+  (a GitHub issue `#34` becomes `GH-34`), or `GOAL-<design id>` if `refs` is
+  empty.
 
 When a pasted ticket or a goal touches UI, look in `.design/INDEX.md` for an
 `approved` design whose `covers` includes a screen it changes, or whose `refs`
