@@ -29,6 +29,8 @@ usage() {
   crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
                              (--stop ends it, --reset wipes its data and seeds it again)
   crew times [<repo>]        how long each role took, waits for review and fixes (from this machine's timings)
+  crew version               the installed version (also -v, --version)
+  crew help                  this help (also -h, --help)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
   crew unpause               lift a pause; heartbeats carry on
 
@@ -977,6 +979,7 @@ case "$cmd" in
   hook) hook ;;
   time) time_hook ;;
   times) load "${1:-.}"; timings_report "$repo" ;;
+  version|-v|--version) echo "crew $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try crew help)" ;;
 esac

@@ -38,6 +38,7 @@ data="$out/share/agent-tools"
 mkdir -p "$data"
 prefix="${prefix:-$out}"
 share="$prefix/share/agent-tools"
+version="AGENT_TOOLS_VERSION=$(<"$here/VERSION")" # what `team version` and `crew version` print
 
 # tool <name> <script> [VAR=value...]: the script, behind the same header
 # Nix's writeShellApplication writes: strict mode, its variables, its PATH.
@@ -57,7 +58,7 @@ for t in "${tools[@]}"; do
     herdr-wt) tool herdr-wt "$here/herdr-wt" ;;
     team)
       mkdir -p "$data/roles" && cp -R "$here/roles/." "$data/roles/"
-      tool team "$here/team" "AGENT_TEAM_ROLES=$share/roles"
+      tool team "$here/team" "$version" "AGENT_TEAM_ROLES=$share/roles"
       ;;
     crew)
       mkdir -p "$data/crew-roles" "$data/crew-settings"
@@ -65,7 +66,7 @@ for t in "${tools[@]}"; do
         { cat "$here/crew/roles/preamble.md"; echo; cat "$here/crew/roles/$r.md"; } > "$data/crew-roles/$r.md"
         bash "$here/crew/settings.sh" "$r" > "$data/crew-settings/$r.json"
       done
-      tool crew "$here/crew/crew" "CREW_ROLES=$share/crew-roles" "CREW_SETTINGS=$share/crew-settings"
+      tool crew "$here/crew/crew" "$version" "CREW_ROLES=$share/crew-roles" "CREW_SETTINGS=$share/crew-settings"
       ;;
   esac
 done

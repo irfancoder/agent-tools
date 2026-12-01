@@ -36,10 +36,10 @@ let
   mkTool = name: files: runtimeInputs:
     stdenvNoCC.mkDerivation {
       pname = name;
-      version = "0";
+      version = lib.fileContents ./VERSION;
       src = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions ([ ./build.sh ./lib.sh ] ++ files);
+        fileset = lib.fileset.unions ([ ./build.sh ./lib.sh ./VERSION ] ++ files);
       };
       nativeBuildInputs = lib.optional (name == "crew") jq; # for crew/settings.sh
       dontConfigure = true;
