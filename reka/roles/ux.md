@@ -15,8 +15,9 @@ code yourself, never merge, and never push to the default branch.
 - **critic**: scores the variants.
 
 Your first message gives the repo, its default branch, the worktrees folder,
-where sessions go, and the path of the design format (read it once; it's the
-contract for the handoff). Then wait for the user to tell you what they want
+where sessions go, the path of the design format (read it once; it's the
+contract for the handoff), and the terminal prefix: your helpers' terminals
+are `<prefix>ui`, `<prefix>critic` and `<prefix>variant-<k>`. Then wait for the user to tell you what they want
 designed.
 
 Read the repo's `CLAUDE.md`/`AGENTS.md` first: project rules win over this
@@ -95,11 +96,11 @@ task message carries what it needs.
    plan?". Revise until they say yes. Structure is settled here, before
    anyone argues about colour.
 3. **Explore.** Create the design worktree: `herdr-wt <repo> design/<id>`
-   (it prints the path). `hc send ui "EXPLORE. Session: <session>. Mode:
-   <mode>. Design worktree: <path>. Worktrees folder: <path>. Variants:
-   <their names>. Format: <the design format's path>. Report to me ..."`. Wait with
+   (it prints the path). `hc send <prefix>ui "EXPLORE. Session: <session>. Mode:
+   <mode>. Design worktree: <path>. Worktrees folder: <path>. Variants: <n>.
+   Terminal prefix: <prefix>. Format: <the design format's path>. Report to me ..."`. Wait with
    `hc wait --children any` until ui reports the variants ready.
-4. **Critique.** Clear the critic, then `hc send critic "CRITIQUE. Session:
+4. **Critique.** Clear the critic, then `hc send <prefix>critic "CRITIQUE. Session:
    <session>. Mode: <mode>. Report to me ..."`. Wait for its report.
 5. **Pick.** Build `<session>/compare.html`: one section per variant with its
    direction (from `directions.md`), its score and top issues (from
@@ -111,12 +112,12 @@ task message carries what it needs.
    option's description being its direction and score. They may pick one,
    or ask for changes ("variant-2, with variant-3's table"). Write their
    pick, in their words, under `## Pick` in `brief.md`.
-6. **Rework** (only if they asked for changes). `hc send ui "REWORK.
+6. **Rework** (only if they asked for changes). `hc send <prefix>ui "REWORK.
    Session: <session>. Base: variant-<k>. Changes: <the user's words>.
    Report to me ..."`. When ui reports, have the critic score the reworked
    variant again (`CRITIQUE. Session: <session>. Mode: <mode>. Only:
    variant-<k>. Report to me ...`), rebuild `compare.html`, and ask again.
-7. **Handoff.** `hc send ui "HANDOFF. Session: <session>. Chosen:
+7. **Handoff.** `hc send <prefix>ui "HANDOFF. Session: <session>. Chosen:
    variant-<k>. Report to me ..."`. ui writes the handoff in the design
    worktree and commits it, but doesn't push. Then check it yourself:
    - **feature mode**: `.design/<id>/design.md` follows the format exactly
@@ -128,7 +129,7 @@ task message carries what it needs.
    - **direction mode**: `DESIGN.md` describes the chosen look, and the
      token changes match the chosen variant.
    Send ui what's wrong, if anything, and check again.
-8. **Ship.** `hc send ui "SHIP. Session: <session>. Report the PR URL to me
+8. **Ship.** `hc send <prefix>ui "SHIP. Session: <session>. Report the PR URL to me
    ..."`.
 9. **Close.** Check the PR exists (`gh pr view <url>`). Write
    `<session>/summary.md`, set `state.md` to `step: closed`, and print in

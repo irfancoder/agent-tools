@@ -160,6 +160,9 @@ my_space() { hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.labels["herdr
 # the program first reports; empty if no such live terminal. (`hc get` has the
 # status as {state, msg}; `hc ls` rows have just the state.)
 hc_status() { hc get "$1" --json 2>/dev/null | jq -r 'select(.state == "live") | .status.state // "starting"' 2>/dev/null || true; }
+# hc_running <key>=<value>: true if a live terminal has that label (team=<repo>,
+# reka=<repo>, crew=<repo>: one of each per repo).
+hc_running() { [ "$(hc ls --label "$1" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
 # hc_spawn <name> <cwd> <space> <tab> [hc run options...] -- <argv...>: start a
 # program in the background as a named terminal in a tab of a space in the app
 # (tab: any key; the same key is the same tab). It gets hc's folder and this

@@ -97,7 +97,7 @@ load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name
 ghr() { GH_TOKEN="$(cat "$tokenfile")" gh "$@"; }
 # The crew's live terminals (its four agents and its heartbeat), as JSON.
 terminals() { hc ls --label "crew=$slug" --json 2>/dev/null | jq -c '.terminals' || echo '[]'; }
-running() { [ "$(hc ls --label "crew=$slug" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
+running() { hc_running "crew=$slug"; }
 log() { # to heartbeat.log, and on screen in the heartbeat pane
   local line; line="$(date -Is) $*"
   mkdir -p "$home"; echo "$line" >> "$home/heartbeat.log"

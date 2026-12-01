@@ -55,9 +55,8 @@ start_team() {
   prefix="$(gh api user --jq .login 2>/dev/null || id -un)"
   # The terminals are team-<repo>-<role>, labelled team=<repo>: one team per
   # repo, any number of repos. (A crew's are <repo>-<role>, so they don't clash.)
-  local slug t running; slug="$(repo_slug "$main")" t="team-$slug-"
-  running="$(hc ls --label "team=$slug" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || true)"
-  [ "${running:-0}" = 0 ] || die "a team is already running on this repo; hc kill ${t}lead ends it"
+  local slug t; slug="$(repo_slug "$main")" t="team-$slug-"
+  ! hc_running "team=$slug" || die "a team is already running on this repo; hc kill ${t}lead ends it"
 
   if [ "$mode" = branch ]; then
     # Agents run in the repo; handoff files in <repo>/.agent-cycles/, excluded locally from git.
