@@ -47,7 +47,7 @@ usage() {
   --title <title> --brief-file <path|->   go to agent-kit adopt
 
 # crew new options
-  --dir <path>               where the project goes (default ~/workspace/<name>)
+  --dir <path>               where the project goes (default ./<name>, in the current folder)
   --brief-file <path|->      your brief, word for word ("-": stdin)
   --start                    crew start it once it's ready
   --model <role>=<model>     (new, start, resume) a role's model, e.g. builder=opus
@@ -432,7 +432,7 @@ new_project() {
   done
   [ -n "$name" ] || die "usage: crew new <name> [options] (try crew help)"
   [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]] || die "$name isn't kebab-case (lowercase letters, digits and -)"
-  dir="${dir:-$HOME/workspace/$name}"
+  dir="${dir:-$PWD/$name}"
   gh auth status >/dev/null 2>&1 || die "gh isn't signed in: run gh auth login first (agent-kit creates the repo with it)"
   ui_banner "new project · $name"
 
