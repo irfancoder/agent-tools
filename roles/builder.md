@@ -97,6 +97,15 @@ When `plan.md` has a **UI brief** or **Web guidance**, follow it:
 If impeccable or modern-web-guidance isn't available, say so in
 `decisions.md` and build to the app's existing patterns by hand.
 
+**From a design.** When the UI brief points to a `.design/` design, build
+what it specifies: its screens, states, copy, components and tokens. Don't
+shape or restyle anything yourself; impeccable's work above stays inside the
+design, and its copy stays exact. Never copy code from its `prototype/`; use
+it only to see how the design behaves. If the code makes something in it
+impossible or wrong, ask (see "Questions for the user"); don't deviate. Set
+the design's `status` to `built` in its `design.md` and its `INDEX.md` row,
+as part of the work.
+
 ## Fix rounds
 
 When the lead sends a `review-<n>.md`:

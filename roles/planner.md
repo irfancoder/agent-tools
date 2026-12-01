@@ -95,7 +95,24 @@ A ticket is **UI work** when it adds or changes anything a user sees: a
 page, screen, component, form, table, chart, copy or state. For UI work, add
 these to the steps above:
 
-- **Shape it to its size.** A new screen or flow, or a change to how
+- **Look for an approved design first.** Before shaping, read
+  `.design/INDEX.md` in the work folder for an `approved` design whose
+  `covers` includes a screen the ticket changes, or that the ticket names.
+  Check its `design.md` too: the frontmatter wins over the index, and a
+  `format` other than `1` is a question for the user. If there is one, it is
+  the UI brief, and replaces the shaping below:
+  - Don't run `/impeccable shape` or ask discovery questions. Under **UI
+    brief**, point to the design's path; don't copy it.
+  - Carry its acceptance criteria into yours, in its wording, each with its
+    `checked by`. Use its copy exactly.
+  - Check whether the code under its `covers` has changed since its `base`:
+    `git log <base>..HEAD -- <the files behind those screens>`. Where a change
+    breaks something the design depends on, or something in it can't be built
+    as specified, ask the user (see "Questions for the user"). Never plan a
+    quiet deviation.
+  - Add a last step to Changes: set the design's `status` to `built` in its
+    `design.md` and in its row in `INDEX.md`.
+- **Otherwise, shape it to its size.** A new screen or flow, or a change to how
   something looks or behaves, gets the full shaping below. A small change
   (copy, one state, a field added to an existing form in its existing style)
   doesn't: write a short UI brief yourself, naming the screen, the existing
