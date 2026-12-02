@@ -302,14 +302,15 @@ agent_settings() {
 # `<tool> time`, the hook itself: the hook's JSON on stdin, one line out to the
 # file. It prints nothing (a UserPromptSubmit hook's output goes into the
 # agent's context) and never fails the agent's turn. A prompt keeps only its
-# first line, without hc's <hc from=...> wrapper: enough to tell the task.
+# first line, without hc's <hc from=...> wrapper (or its closing tag): enough
+# to tell the task.
 time_hook() {
   local f="${AGENT_TOOLS_TIMINGS:-}" role="${AGENT_TOOLS_ROLE:-}"
   { [ -n "$f" ] && [ -n "$role" ] && { [ -d "${f%/*}" ] || mkdir -p "${f%/*}"; } \
-    && jq -c --arg tool "$ui_name" --arg role "$role" '
+    && jq -c --arg tool "$ui_name" --arg role "$role" "$(jq_defs)"'
       {ts: (now | floor), $tool, $role, session: .session_id}
       + if .hook_event_name == "UserPromptSubmit"
-        then {event: "start", msg: ((.prompt // "") | sub("^\\s*<hc[^>]*>\\s*"; "") | split("\n")[0] | .[:200])}
+        then {event: "start", msg: ((.prompt // "") | sub("^\\s*<hc[^>]*>\\s*"; "") | split("\n")[0] | unwrap | .[:200])}
         else {event: "stop"} end' >> "$f"; } >/dev/null 2>&1 || true
 }
 # pauses_log pause <until> | pauses_log unpause: crew pause's history. <until>
@@ -326,7 +327,12 @@ pauses_log() {
 #   tasks   a role's run of turns on one task. A message that starts a task
 #           (the leads' formats, in the role prompts) starts a new one; one
 #           that doesn't, like a nudge or an answer, carries on the last. A
-#           ticket's second build is a fix, its second review a re-review.
+#           ticket's second build is a fix. A review is what the reviewer's
+#           report says it was: "(re-review)", or "(full review)", which on a
+#           ticket's second review or later is a "full re-review"; a report
+#           without either (older crews) makes the second review a re-review.
+#   tickets a feature id; a PR url counts as the feature that a message
+#           naming both maps it to (the builder's "<id> ready: <url>").
 #   waits   review wait: a build or fix ending to the review starting; fix
 #           wait: a review ending to the fix starting. Pauses left out.
 timings_report() {
@@ -338,14 +344,18 @@ timings_report() {
 }
 timings_jq() {
   cat <<'JQ'
-def dur: if . == null then "-" else (floor) as $s
-  | if $s >= 3600 then "\($s / 3600 | floor)h\($s % 3600 / 60 | floor | pad2)m"
-    elif $s >= 60 then "\($s / 60 | floor)m" else "\($s)s" end end;
-def stats: [length, (if length > 0 then pct(0.5) else null end | dur), (if length > 0 then pct(0.9) else null end | dur)];
 def row($w): [range(0; length) as $i | .[$i] | tostring | . + (" " * ([($w[$i] // 0) - length, 1] | max))]
   | join("") | rtrimstr(" ");
 def base: sub("[/.]+$"; "") | sub(".*/"; "");
+def idre: "\\b[A-Za-z]+-[0-9]+\\b";
+def prre: "https://\\S+?/pull/[0-9]+";
+# A task's subject: a PR url ends at its number, an id loses the punctuation after it.
+def subject: capture("^(?<u>\(prre))").u // sub("[.:,;)]+$"; "");
+# The feature ids and PR urls a message names.
+def names: [scan("\(idre)|\(prre)")];
 def is($kinds): .kind as $k | $kinds | index($k) != null;
+def building: is(["build", "fix"]);
+def reviewing: .kind | endswith("review");
 # The pause windows: each pause until its time, the next pause or an unpause.
 def windows: $pauses | sort_by(.ts) | [., .[1:] + [null]] | transpose
   | map(select(.[0].event == "pause") | {from: .[0].ts, to: ([.[0].until // infinite, .[1].ts // infinite] | min)});
@@ -363,7 +373,7 @@ def task($role):
       ($t | capture("^(?<k>EXPLORE|VARIANT|REWORK|CRITIQUE|HANDOFF)\\b.*Session: (?<s>\\S+)")
         | {kind: (.k | ascii_downcase), subj: (.s | rtrimstr(".") | base)})
       // ($t | capture("^(?<k>BUILD|REVIEW|MERGE|RE-PLAN) (?<s>\\S+)")
-        | {kind: (.k | ascii_downcase), subj: (.s | rtrimstr("."))})
+        | {kind: (.k | ascii_downcase), subj: (.s | subject)})
       // ($t | capture("^(?<k>PLAN|REVISE|GO|ROUND)\\b.*Cycle folder: (?<s>\\S+)")
         | {kind: ({PLAN: "plan", REVISE: "plan", GO: "build"}[.k] // "review"), subj: (.s | base)})
       // ($t | capture("^Fix the findings in (?<s>\\S+)/review-") | {kind: "fix", subj: (.s | base)})
@@ -374,11 +384,14 @@ def task($role):
     end;
 
 windows as $w
-| [inputs | select(.tool == $tool)] | sort_by(.ts) as $ev
+| [inputs | select(.tool == $tool) | if .msg then .msg |= unwrap else . end] | sort_by(.ts) as $ev
 | if ($ev | length) == 0 then "No \($tool) timings yet.\n" | halt_error(0) else . end
-# PR url -> ticket, from builders' "<id> ready: <url>" reports to the lead.
-| ([$ev[] | select(.role == $lead) | .msg // ""
-    | capture("(?<id>[A-Za-z]+-[0-9]+) ready: (?<url>https://\\S+)") | {(.url): .id}] | add // {}) as $prs
+# PR url -> ticket, from any message that names a feature and then its PR:
+# the builder's "<id> ready: <url>", the reviewer's "<id> FAIL (1 of 3): <url>".
+| ([$ev[] | .msg // "" | capture("(?<id>\(idre)).*?(?<url>\(prre))") | {(.url): .id}] | add // {}) as $prs
+# The reviewer's reports to the lead, each with the tickets it names.
+| [$ev[] | select(.role == $lead and ((.msg // "") | startswith("[from reviewer]")))
+   | {ts, msg, subjs: (.msg | names | map($prs[.] // .))}] as $reports
 # Turns, then tasks, per role.
 | [$ev | group_by(.role)[] | .[0].role as $role
    | reduce .[] as $e ({open: null, turns: []};
@@ -392,16 +405,22 @@ windows as $w
            | (($new // {kind: "other"}) | .subj = ((.subj // $prev) | $prs[.] // .)) as $k
            | .tasks += [$k + {role: $role, from: $t.from, to: $t.to, active: ($t.to - $t.from)}] | .last = $k end)
    | .tasks[]]
-# The second build of a ticket is a fix, the second review a re-review.
-| [group_by([.role, .subj])[] | sort_by(.from) | to_entries[]
-   | .value + if .key == 0 then {} else ({build: {kind: "fix"}, review: {kind: "re-review"}}[.value.kind] // {}) end]
+# The second build of a ticket is a fix. A review is what the reviewer's first
+# report on its ticket after it started says; without one, the second is a re-review.
+| [group_by([.role, .subj])[] | sort_by(.from) | to_entries[] | .key as $i | .value as $x
+   | (if $x.kind == "review" then [$reports[] | select(.ts >= $x.from and (.subjs | index($x.subj)))
+       | .msg | capture("\\((?<k>re-review|full review)\\)").k] | first else null end) as $said
+   | $x + if $said == "re-review" then {kind: "re-review"}
+     elif $said == "full review" then (if $i == 0 then {} else {kind: "full re-review"} end)
+     elif $i == 0 then {}
+     else ({build: {kind: "fix"}, review: {kind: "re-review"}}[$x.kind] // {}) end]
 | map(select(.kind != "standby")) | sort_by(.from) as $tasks
 # Waits, one walk per ticket: the last build or fix to end, and the last review.
 | ([$tasks[] | select(.subj != "-")] | group_by(.subj) | map(
      reduce sort_by(.from)[] as $x ({built: null, reviewed: null, review: [], fix: []};
-       if $x | is(["review", "re-review"]) then
-         (if .built and .built <= $x.from then .review += [$x.from - .built - paused(.built; $x.from; $w)] else . end) | .reviewed = $x.to
-       elif $x | is(["build", "fix"]) then
+       if $x | reviewing then
+         (if .built and .built <= $x.from then .review += [$x.from - .built - paused(.built; $x.from; $w)] else . end) | .reviewed = $x.to | .built = null
+       elif $x | building then
          (if $x.kind == "fix" and .reviewed and .reviewed <= $x.from then .fix += [$x.from - .reviewed - paused(.reviewed; $x.from; $w)] else . end)
          | .built = $x.to
        else . end))) as $waits
@@ -411,7 +430,7 @@ windows as $w
   "WORK  (time working on each kind of task: count, median, slowest 10%, total)",
   ([["role", "task", "n", "median", "p90", "total"]]
    + [$tasks | group_by([.role, .kind])[] | map(.active) as $a | [.[0].role, .[0].kind] + ($a | stats) + [$a | add | dur]]
-   | .[] | row([10, 12, 5, 8, 8])),
+   | .[] | row([10, 16, 5, 8, 8])),
   "",
   "BUSY  (share of that time spent working)",
   ($tasks | group_by(.role)[] | [.[0].role, "\(map(.active) | add / ([$span, 1] | max) * 100 | floor)%"] | row([10])),
@@ -422,11 +441,12 @@ windows as $w
     ["fix wait", "review done to fix starting"] + ([$waits[].fix[]] | stats)][] | row([12, 36, 5, 8])),
   "",
   "TICKETS  (first task started to last task ended, pauses left out; builds and reviews)",
-  ([$tasks[] | select(.subj != "-" and .subj != "project")] | group_by(.subj) | sort_by(.[0].from)[]
+  ([$tasks[] | select(.subj != "-" and .subj != "project")] | group_by(.subj)
+   | map(select(any(.[]; building or reviewing))) | sort_by(.[0].from)[]
    | (map(.to) | max) as $end
    | [.[0].subj, ($end - .[0].from - paused(.[0].from; $end; $w) | dur),
-      "\(map(select(is(["build", "fix"]))) | length) builds",
-      "\(map(select(is(["review", "re-review"]))) | length) reviews"] | row([12, 8, 10]))
+      "\(map(select(building)) | length) builds",
+      "\(map(select(reviewing)) | length) reviews"] | row([12, 8, 10]))
 JQ
 }
 
@@ -484,12 +504,75 @@ usage_report() {
          t: .timestamp, model: .message.model, in: ($u.input_tokens // 0), out: ($u.output_tokens // 0),
          w5: (($u.cache_creation_input_tokens // 0) - $w1), $w1, rd: ($u.cache_read_input_tokens // 0)}' 2>/dev/null || true
   done | jq -rs --arg title "$title" --argjson n "$n" --arg what "$what" -f <(jq_defs; usage_jq)
+  # Checks: the Bash calls that ran tests or git hooks, their results and,
+  # for a run in the background, its completion notice.
+  local calls
+  for role in "${!files[@]}"; do
+    mapfile -t f_list < <(printf %s "${files[$role]}")
+    calls="$(grep -h '"name":"Bash"' "${f_list[@]}" \
+      | jq -c --arg role "$role" --arg since "$since" --arg until "$until" -f <(checks_calls_jq) 2>/dev/null)" || true
+    [ -n "$calls" ] || continue
+    printf '%s\n' "$calls"
+    grep -h '"tool_use_id"' "${f_list[@]}" | jq -c --slurpfile ids <(jq -s 'map({(.id): true}) | add' <<<"$calls") '
+      select(.type == "user") | .timestamp as $t | .toolUseResult as $r
+      | .message.content[]? | select(.type == "tool_result" and $ids[0][.tool_use_id])
+      | {k: "result", id: .tool_use_id, bg: ($r.backgroundTaskId? // null), $t}' 2>/dev/null || true
+    grep -h '<task-id>' "${f_list[@]}" | jq -c 'select(.type == "queue-operation")
+      | .timestamp as $t | .content | tostring | capture("<task-id>(?<bg>[^<]+)</task-id>") | {k: "done", bg, $t}' 2>/dev/null || true
+  done | jq -rs -f <(jq_defs; checks_jq)
+}
+# checks_calls_jq: from transcript lines, each Bash call in the window that ran
+# tests or git hooks, as {role, k: "call", id, what, bg, t}.
+checks_calls_jq() {
+  cat <<'JQ'
+# The words after a command that aren't options: test files, for e2e.
+def args($re): [capture("(?:\($re))(?<a>[^|>&;]*)").a | splits("\\s+") | select(. != "" and (startswith("-") | not))];
+# What a command checks, or null. A chain counts once, as its first match here.
+def check: "\\bpnpm (run )?e2e\\b|playwright test" as $e2e
+  | if test("e2e:smoke|playwright test[^|>&;]*@smoke") then "e2e: smoke"
+    elif test($e2e) then (if args($e2e) | length > 0 then "e2e: some files" else "e2e: whole suite" end)
+    elif test("lefthook run") then "hooks, by hand"
+    elif test("\\bgit push\\b") then "git push (pre-push hook)"
+    elif test("\\bgit commit\\b") then "git commit (pre-commit hook)"
+    elif test("\\bpnpm (run )?test\\b|turbo run test") then "unit tests"
+    else null end;
+select(.type == "assistant" and .timestamp >= $since and ($until == "" or .timestamp <= $until)) | .timestamp as $t
+| .message.content[]? | select(.type == "tool_use" and .name == "Bash")
+| ((.input.command // "") | check) as $what | select($what)
+| {$role, k: "call", id, $what, bg: (.input.run_in_background == true), t: $t}
+JQ
+}
+# checks_jq: the usage report's Checks section, from the calls, results and
+# completion notices usage_report pulls out.
+checks_jq() {
+  cat <<'JQ'
+(map(select(.k == "result")) | INDEX(.id)) as $res
+| (map(select(.k == "done")) | group_by(.bg) | map({key: .[0].bg, value: (map(.t) | min)}) | from_entries) as $done
+| [.[] | select(.k == "call") | $res[.id] as $r
+   | (if .bg then $done[$r.bg // ""] else $r.t end) as $end
+   | {role, what, s: (if $end then ($end | time) - (.t | time) else null end)}] as $runs
+| if ($runs | length) == 0 then empty else
+  "", "## Checks", "",
+  "The Bash calls that ran tests or git hooks, from the call to its result (for a run in the background, to its completion notice).", "",
+  "| Role | Check | Runs | Median | p90 | Total |", "| --- | --- | ---: | ---: | ---: | ---: |",
+  ($runs | group_by([.role, .what])[] | map(.s | values) as $s
+    | "| \(.[0].role) | \(.[0].what) | \(length) | \($s | stats[1:] | join(" | ")) | \($s | add | dur) |")
+  end
+JQ
 }
 # Shared by the timings and usage reports.
 jq_defs() {
   cat <<'JQ'
 def pad2: tostring | if length < 2 then "0" + . else . end;
 def pct($p): sort | .[(length * $p | ceil) - 1];
+def time: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+# A message without hc's closing tag (the hook strips the opening one; older timings kept the closing one).
+def unwrap: sub("\\s*</hc>.*$"; "");
+def dur: if . == null then "-" else (floor) as $s
+  | if $s >= 3600 then "\($s / 3600 | floor)h\($s % 3600 / 60 | floor | pad2)m"
+    elif $s >= 60 then "\($s / 60 | floor)m" else "\($s)s" end end;
+# A list's count, median and slowest 10%.
+def stats: [length, (pct(0.5) | dur), (pct(0.9) | dur)];
 JQ
 }
 usage_jq() {
@@ -506,7 +589,6 @@ def tok: if . >= 1e9 then "\(. / 1e7 | round / 100)B" elif . >= 1e6 then "\(. / 
   elif . >= 1e3 then "\(. / 1e3 | round)K" else tostring end;
 def usd: (. * 100 | round) as $c | "$\($c / 100 | floor).\($c % 100 | pad2)";
 def share($t): if $t > 0 then . / $t * 100 | round else 0 end;
-def time: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
 def short: sub("^claude-"; "") | sub("-(?<v>[0-9]+)-(?<w>[0-9]+)$"; " \(.v).\(.w)");
 # A row's cells from Transcripts to Cache reads, for a role's calls or all of them.
 def cells: "\(map(.tr) | unique | length) | \(length) | \(map(.out) | add | tok) | \(map(.w5 + .w1) | add | tok) | \(map(.rd) | add | tok)";
