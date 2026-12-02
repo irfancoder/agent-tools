@@ -91,11 +91,11 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 
-- where each role's time goes
+- where each role's time goes, with crew's reviews split into first reviews, short re-reviews and full re-reviews, as the reviewer reports them
 - how long finished work waits for review
 - how long each ticket takes end to end
 
-**Usage.** `team usage` and `crew usage <repo>` read the agents' Claude Code transcripts and show each role's tokens and context per call, and what they would cost at Claude API prices. On the Claude plan that isn't a bill, but tokens are what run into the plan's usage limits. A crew writes its run's report to its folder when it finishes.
+**Usage.** `team usage` and `crew usage <repo>` read the agents' Claude Code transcripts and show each role's tokens and context per call, and what they would cost at Claude API prices. A Checks section shows how often each role ran the e2e tests, the unit tests and the git hooks, and how long they took. On the Claude plan that isn't a bill, but tokens are what run into the plan's usage limits. A crew writes its run's report to its folder when it finishes.
 
 ## Designs
 
