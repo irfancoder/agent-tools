@@ -87,7 +87,7 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 
 ## Models and timings
 
-**Models.** Leads, planners and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a FAST review and Opus for a DEEP one (auth, money, migrations, large changes) and the final pass; a reviewer that finds a FAST review is DEEP hands it back. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
+**Models.** Leads, planners, reviewers and ux run Opus, and builders run Sonnet. To change that for one machine, add lines like `builder opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 
@@ -110,7 +110,7 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 ```
 
 **Release.**
-1. Set `VERSION` to `X.Y.Z`, add its notes to `CHANGELOG.md` (what changed, before and after), and merge it.
+1. Set `VERSION` to `X.Y.Z` and merge it.
 2. Tag `vX.Y.Z`.
 3. In the tap, run `bin/update-agent-tools`. It points the `team`, `crew`, `reka` and `herdr-wt` formulae at the new tag.
 
