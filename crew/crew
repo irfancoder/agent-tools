@@ -784,7 +784,12 @@ clerk_record() {
     git fetch --quiet origin "$default" || exit 1
     git checkout --quiet --force -B "review/records-$(date +%s)" "origin/$default" || exit 1
     write_env clerk || exit 1
-    [ ! -x .agent/init.sh ] || ./.agent/init.sh >/dev/null || exit 1
+    # Only init.sh's install step (.agent/project.json's "install"), for the
+    # commit hook: init.sh would also start the app, which recording review
+    # state doesn't need.
+    local install
+    install="$(jq -r '.install // empty' .agent/project.json 2>/dev/null)" || install=""
+    [ -z "$install" ] || bash -c "$install" >/dev/null || exit 1
     local f what id why made="" url
     for f in "$@"; do
       read -r what id why < "$f"
