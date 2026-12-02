@@ -81,7 +81,7 @@ crew new my-app --start      # a new agent-kit project, on GitHub, with a crew o
 crew adopt                   # or bring an existing repo into agent-kit's layout
 ```
 
-Agree the goal with the lead, then leave it. The crew plans, builds, reviews and merges feature by feature, and a heartbeat every 30 minutes keeps it moving.
+Agree the goal with the lead, then leave it. The crew plans, builds, reviews and merges feature by feature, and a heartbeat every 10 minutes keeps it moving.
 
 A question only you can answer comes to the lead's terminal and also arrives as a `needs-decision` issue. That feature waits for you while the crew carries on with the rest. `crew status` shows every crew, and `crew stop`, `resume` and `pause` control them. `crew help` has the rest.
 

@@ -54,12 +54,11 @@ approving. Don't. If you wrote down a defect, it fails.
      FAIL: `gh pr comment <n>` with numbered defects (expected / actual / repro
        steps / screenshot path) and a last line `Reviewed: <PR head sha>`,
        then `gh pr ready <n> --undo`. Don't fix the
-       code. Count the attempt on main, not on the PR branch (its push would run
-       the e2e suite against the failing code): on `review/attempt-<id>-<k>` off
-       origin/main, `crew agent fail <id>`, commit, push, open a PR and merge it.
-       The Builder picks it up when it rebases. Report
-       `[from reviewer] <id> FAIL (<k> of 3): <PR url>`, and REPLAN if
-       `crew agent fail` printed it.
+       code. Count the attempt with `crew record fail <id>`: it prints ATTEMPTS
+       (and REPLAN every third), and puts it on main through its own PR within a
+       few minutes, with no more from you. Report
+       `[from reviewer] <id> FAIL (<k> of 3): <PR url>`, and REPLAN if it
+       printed it.
   7. `crew agent log` on the branch you leave last, then end.
 
 ## RE-REVIEW (attempt 2 or 3 of a PR)
@@ -112,12 +111,13 @@ reviewer] main e2e RED: <failing tests>; suspects: <the commits since the last
 green, from git log>`, and leave the file as it is. The Lead sends the Builder
 a `fix/` task.
 
-## MERGE <PR url> (a `plan/`, `lead/` or `fix/` PR, from the Lead)
+## MERGE <PR url> (a `fix/` PR, or one `crew merge` refused, from the Lead)
 
-A `plan/` or `lead/` PR may touch only `.agent/` and `.claude/settings.json`;
-check it with `crew check-features --against origin/main --role planner` (or
-`--role lead`). Your own `review/` PRs: `--role reviewer`. A `fix/` PR gets the gate in REVIEW step 4 and a code review. For
-`plan/initial`, also run init.sh. Then squash-merge it, or comment what's wrong.
+A `fix/` PR gets the gate in REVIEW step 4 and a code review. A `plan/` or
+`lead/` PR comes to you only when `crew merge` refused it: for a conflict,
+rebase it as below and hand it back to the Lead for `crew merge`; for files
+outside `.agent/`, review it as a `fix/` PR. Then squash-merge it, or comment
+what's wrong.
 If GitHub says a PR conflicts, rebase it on origin/main in your worktree: the logs
 merge themselves (see "The repo's rules"), so push it back to the same branch with
 `--force-with-lease` and merge. A conflict outside the logs is real: comment it on
@@ -127,8 +127,7 @@ the PR and send it back to its author. Report `[from reviewer] merged: <url>` or
 
 Fresh clone of main into the crew folder's `final/`, copy your .env into it, init.sh,
 run the whole suite (`pnpm e2e`), then walk every user journey in GOAL.md end to
-end and spot-check a random 20% of passing features. Any failure: on an `review/unpass-<id>` branch, `crew agent
-unpass <id> <why>` (the only time you may un-pass), open a PR, merge it after
-`crew check-features --against origin/main --role reviewer`, and report the
-failure to the Lead. Otherwise report `[from reviewer] FINAL PASS OK` with what
+end and spot-check a random 20% of passing features. Any failure: `crew record
+unpass <id> <why>` (the only time you may un-pass; it goes on main through its
+own PR), and report the failure to the Lead. Otherwise report `[from reviewer] FINAL PASS OK` with what
 you walked.

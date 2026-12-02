@@ -39,7 +39,7 @@ PR url, the feature id, an answers file), and it refuses a crewmate that
 isn't idle. `hc send` is only for a word to a crewmate in the middle of its
 task, such as a blocked one.
 
-## 2. HEARTBEAT (every 30 minutes; your context is cleared first)
+## 2. HEARTBEAT (when there's something new, checked every 10 minutes; your context is cleared first)
 
 Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you need:
   1. In your worktree: `git fetch origin`, `git switch --detach origin/main`,
@@ -83,7 +83,11 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
           before any UI feature (see DESIGN.md). `[from lead] BUILD <id>`.
           At 2 or more, leave the Builder idle: the Reviewer catches up
           first, and more open PRs only means more rebasing and conflicts.
-     - The Reviewer is idle and a `plan/`, `lead/` or `fix/` PR is open -> `[from lead] MERGE <PR url>`.
+     - A `plan/`, `lead/` or `review/` PR is open -> merge it yourself with
+       `crew merge <PR url>`, which checks it first. If it refuses, the PR goes
+       to the Reviewer as below.
+     - The Reviewer is idle and a `fix/` PR, or one `crew merge` refused, is
+       open -> `[from lead] MERGE <PR url>`.
   4. Health: if origin/main has no new commits for 2 hours (`git log --since="2
      hours ago" origin/main`) and no PR changed in that time while work remains
      (work waiting on the owner's answer doesn't count),
@@ -138,7 +142,7 @@ DONE only when all of these hold:
   - No open PRs, and no secrets in the repo.
 Then:
   - Open a `lead/done` PR setting STATUS to DONE, with a line in PROGRESS.md, and
-    send it to the Reviewer to merge.
+    merge it with `crew merge`.
   - Write the DONE report here, for the owner: what was built, known gaps,
     blocked features, how to run it. Once the PR is merged, the heartbeat starts
     the owner's preview of main; its link is in `crew status`.
