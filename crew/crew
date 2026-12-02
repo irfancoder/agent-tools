@@ -40,6 +40,8 @@ usage() {
   crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
   crew send <role> <task>    (the lead) a crewmate's next task, in a fresh context: /clear, then the task
   crew merge <PR>            (the lead) merge a plan/, lead/ or review/ PR, once its .agent/ checks pass
+  crew gate <PR> [--deep]    (the lead) queue a ready PR's mechanical checks, which crew runs; the
+                             result comes back as a [from gate] report (again: prints it once it's in)
   crew record fail|unpass <id> [<why>]
                              (the reviewer) a failed review's attempt, or an unpass, on main through its own PR
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
@@ -71,6 +73,7 @@ USAGE
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/crew"
 features=.agent/feature_list.json
 roles=(lead planner builder reviewer)
+helpers=(clerk gate) # crew's own workers, each with a worktree (wt-<name>), ports and a database
 
 # --- repo facts -----------------------------------------------------------
 load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name, token, base port
@@ -162,8 +165,8 @@ layout() {
 # agent-kit, the newest v0.x release (agent-kit --help, agent-kit adopt --help).
 agent_kit() { pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$@"; }
 crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
-port_of() { # port_of <role> web|api: the clerk (crew record) comes after the four roles
-  local -a all=("${roles[@]}" clerk); local i
+port_of() { # port_of <role> web|api: the helpers (crew record's clerk, crew gate) come after the four roles
+  local -a all=("${roles[@]}" "${helpers[@]}"); local i
   for i in "${!all[@]}"; do [ "${all[i]}" = "$1" ] && break; done
   echo $((base + i * 10 + $([ "$2" = api ] && echo 1 || echo 0)))
 }
@@ -220,7 +223,7 @@ kill_listeners() { # kill_listeners <port>...
 }
 ports_down() {
   local r ports=()
-  for r in "${roles[@]}" clerk; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
+  for r in "${roles[@]}" "${helpers[@]}"; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
   kill_listeners "${ports[@]}"
 }
 end_terminal() { hc kill "$1" >/dev/null 2>&1 || true; hc rm "$1" >/dev/null 2>&1 || true; }
@@ -777,17 +780,12 @@ clerk_record() {
   local wt="$home/wt-clerk"
   (
     eval "$(crew_env clerk)" || exit 1
-    [ -d "$wt" ] || git -C "$repo" worktree add --quiet --detach "$wt" "origin/$default" || exit 1
+    helper_wt clerk || exit 1
     cd "$wt" || exit 1
     git fetch --quiet origin "$default" || exit 1
     git checkout --quiet --force -B "review/records-$(date +%s)" "origin/$default" || exit 1
     write_env clerk || exit 1
-    # Only init.sh's install step (.agent/project.json's "install"), for the
-    # commit hook: init.sh would also start the app, which recording review
-    # state doesn't need.
-    local install
-    install="$(jq -r '.install // empty' .agent/project.json 2>/dev/null)" || install=""
-    [ -z "$install" ] || bash -c "$install" >/dev/null || exit 1
+    project_install >/dev/null || exit 1 # for the commit hook
     local f what id why made="" url
     for f in "$@"; do
       read -r what id why < "$f"
@@ -814,6 +812,103 @@ clerk_work() {
   else
     echo $(($(date +%s) + 600)) > "$home/clerk-wait"; log "couldn't record review state on $default; again in 10 minutes ($home/clerk.log)"
   fi
+}
+
+# helper_wt <helper>: its worktree (wt-<helper>), made at origin/<default> if missing.
+helper_wt() {
+  [ -d "$home/wt-$1" ] || { git -C "$repo" worktree prune && git -C "$repo" worktree add --quiet --detach "$home/wt-$1" "origin/$default"; }
+}
+# project_install: init.sh's install step alone (.agent/project.json's
+# "install"), in the current checkout; init.sh would also start the app.
+project_install() {
+  local install
+  install="$(jq -r '.install // empty' .agent/project.json 2>/dev/null)"
+  [ -z "$install" ] || bash -c "$install"
+}
+
+# --- crew gate: a review's mechanical checks, run by crew rather than a model --
+# The lead queues a ready PR with `crew gate <PR> [--deep]`; the heartbeat runs
+# one gate at a time, in the background, in wt-gate: the PR's head, its install,
+# check-features, the pre-commit hooks on every file (or the unit tests, in a
+# repo without lefthook) and, for a DEEP review, the whole e2e suite. A red gate
+# turns the PR back to draft. The result goes to the lead as a [from gate]
+# report and stays in gates/, keyed by head commit, for the reviewer to read
+# instead of running the same checks.
+gate_out() { echo "$home/gates/$1-${2:0:7}-$3"; } # gate_out <n> <sha> <fast|deep>: its files, without .log or .result
+gate_cmd() { # gate_cmd <PR url or number> [--deep]
+  local pr="${1:?usage: crew gate <PR url or number> [--deep]}" tier=fast n sha t
+  [ "${2:-}" != --deep ] || tier=deep
+  read -r n sha < <(ghr pr view "$pr" --repo "$ghname" --json number,headRefOid --jq '"\(.number) \(.headRefOid)"') \
+    && [ -n "$sha" ] || die "no such PR on $ghname: $pr"
+  # A deep gate covers a fast one.
+  for t in deep $([ "$tier" = fast ] && echo fast); do
+    if [ -f "$(gate_out "$n" "$sha" "$t").result" ]; then cat "$(gate_out "$n" "$sha" "$t").result"; return 0; fi
+    if [ -f "$(gate_out "$n" "$sha" "$t").log" ] || compgen -G "$home/gates/queue/*-$n-$sha-$t" >/dev/null; then
+      echo "the $t gate for #$n at ${sha:0:7} is queued or running; its result comes to you as a [from gate] report"
+      return 0
+    fi
+  done
+  mkdir -p "$home/gates/queue"
+  rm -f "$home/gates/queue/"*"-$n-"* # an older head's, or the fast one a deep one replaces
+  touch "$home/gates/queue/$(date +%s)-$n-$sha-$tier" # oldest first, by name
+  echo "queued: the $tier gate for #$n at ${sha:0:7}; its result comes to you as a [from gate] report (within a minute or two, more for --deep)"
+}
+# gate_work: from the heartbeat, each minute: the oldest queued gate, unless one
+# runs. The pid file (not `jobs`) also covers a gate left running by a heartbeat
+# that restarted.
+gate_work() {
+  local pid q=() name n sha tier
+  pid="$(cat "$home/gates/running" 2>/dev/null || true)"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  shopt -s nullglob; q=("$home"/gates/queue/*); shopt -u nullglob
+  [ ${#q[@]} -gt 0 ] || return 0
+  name="${q[0]##*/}"; rm -f "${q[0]}"
+  IFS=- read -r _ n sha tier <<<"$name"
+  gate_run "$n" "$sha" "$tier" </dev/null >/dev/null 2>&1 &
+  echo $! > "$home/gates/running"
+}
+# gate_run <n> <sha> <fast|deep>: one gate. Its log has "== <step>" before each
+# step; its one-line result goes in .result and to the lead.
+gate_run() {
+  local n="$1" sha="$2" tier="$3" out steps step line
+  out="$(gate_out "$n" "$sha" "$tier")"
+  (
+    set -o pipefail
+    eval "$(crew_env gate)" || exit 1
+    echo "== checkout"
+    helper_wt gate && cd "$home/wt-gate" && git fetch --quiet origin "$default" "pull/$n/head" \
+      && git checkout --quiet --force --detach "$sha" || exit 1
+    echo "== install"
+    write_env gate && project_install || exit 1
+    echo "== check-features"
+    check_features --against "origin/$default" --head "$sha" --role builder || exit 1
+    if [ -f lefthook.yml ]; then
+      echo "== pre-commit hooks"
+      pnpm exec lefthook run pre-commit --all-files || exit 1
+    elif jq -e '.scripts.test' package.json >/dev/null 2>&1; then
+      echo "== unit tests"
+      pnpm test || exit 1
+    fi
+    if [ "$tier" = deep ] && jq -e '.scripts.e2e' package.json >/dev/null 2>&1; then
+      echo "== whole e2e suite"
+      pnpm e2e || exit 1
+    fi
+    echo "== done"
+  ) > "$out.log" 2>&1
+  steps="$(sed -n 's/^== //p' "$out.log")"
+  step="${steps##*$'\n'}"
+  line="[from gate] https://github.com/$ghname/pull/$n"
+  if [ "$step" = "done" ]; then
+    steps="${steps%$'\n'done}"
+    line+=" PASS at ${sha:0:7} ($tier: ${steps//$'\n'/, }): $out.log"
+  else
+    line+=" FAIL at ${sha:0:7} ($tier) on ${step:-its start}, the PR is a draft again: $out.log"
+    ghr pr ready "$n" --repo "$ghname" --undo >/dev/null 2>&1 || true
+  fi
+  echo "$line" > "$out.result"
+  rm -f "$home/gates/running"
+  log "gate: ${line#\[from gate\] }"
+  hc send "$lead" "$line" </dev/null >/dev/null 2>&1 || true
 }
 
 # --- status, heartbeat, serve, remove -------------------------------------
@@ -1014,6 +1109,7 @@ heartbeat_loop() {
   next=$(($(date +%s) + $(beat_wait)))
   while sleep 60; do
     clerk_work
+    gate_work
     [ "$(date +%s)" -ge "$next" ] || continue
     heartbeat || break
     next=$(($(date +%s) + $(beat_wait)))
@@ -1138,7 +1234,7 @@ remove() {
   ports_down
   preview_stop
   preview_drop
-  for r in "${roles[@]}" clerk; do
+  for r in "${roles[@]}" "${helpers[@]}"; do
     [ ! -d "$home/wt-$r" ] || drop_worktree "$home/wt-$r"
   done
   rm -rf "$home"
@@ -1267,6 +1363,7 @@ case "$cmd" in
   env) env_here ;;
   agent) agent_cmd "$@" ;;
   merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
+  gate) load "${CREW_REPO:-.}"; gate_cmd "$@" ;;
   record) load "${CREW_REPO:-.}"; record_cmd "$@" ;;
   # From the lead's terminal, whose launcher sets these: no load, no git.
   send) slug="${CREW_SLUG:?crew send runs in a crew lead terminal}" home="${CREW_HOME:?}"; send_task "$@" ;;

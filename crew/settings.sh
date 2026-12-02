@@ -59,9 +59,9 @@ for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
   # crew send: the lead hands out tasks, each in a fresh context; crew merge:
-  # it merges the bookkeeping PRs itself.
+  # it merges the bookkeeping PRs itself; crew gate: it queues a ready PR's checks.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
-    allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)") ;;
+    allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)" "Bash(crew gate:*)") ;;
   builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
   reviewer) allow+=("Bash(gh pr merge:*)" "Bash(crew record:*)") ;;
   planner) ;;
