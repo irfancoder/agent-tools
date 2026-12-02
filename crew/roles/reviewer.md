@@ -75,8 +75,11 @@ When `crew agent show <id>` gives `attempts` above 0, the last attempt
 already went through everything up to the commit it reviewed. This one checks
 the fixes and what changed since, not the whole PR again. Say it's a
 re-review, or which trigger below made it full, on the line after the tier.
-REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
-`pnpm test` and `crew check-features`. In place of the rest:
+REVIEW steps 1, 2 and 6 stay as they are, and so does step 4's `crew
+check-features`. Step 4's hooks and `pnpm test` don't: the Builder's commits
+ran the pre-commit hook, unit tests included, on this head (a repo whose
+pre-commit hook doesn't run the unit tests: run `pnpm test`). In place of the
+rest:
 
   - Find `Reviewed: <sha>` in your last FAIL comment (`gh pr view <n>
     --comments`) and `git fetch origin <sha>`. The Builder rebases before each
@@ -89,21 +92,31 @@ REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
     drop the defect or keep it, and say why.
   - Read the delta and the code around it. Walk in the browser every contract
     item the delta could affect; the others carry over from last time.
-  - e2e: the files the PR adds or changes, the ones covering the areas the
-    delta touches, and `pnpm e2e:smoke`.
+  - e2e: the specs covering what the delta touches, in the PR's own e2e
+    files or elsewhere. Not `pnpm e2e:smoke`: the Builder's push ran it on
+    this head (unless the repo has no pre-push hook that runs it).
   - `/code-review` only if the delta is over about 100 lines or adds files,
     on the delta at the same effort as before; otherwise your read of the
     delta is the bug hunt. Say which in the verdict.
   - The design review only on screens the delta changes.
 
 Go back to the full REVIEW for the tier if any of these is true:
-  - the delta alone would be DEEP (step 1);
-  - the delta touches files outside the earlier attempt's diff, or shared
-    code (helpers, components, config) other features use;
+  - the delta alone would be DEEP, judged on the delta, not the feature: it
+    brings in an area step 1 names (auth, money, import or reconcile logic, a
+    migration, `packages/contracts`, ...) that the earlier attempt's diff
+    didn't touch, or it's over about 300 lines. A feature under "Risky
+    features" doesn't make every delta DEEP: its review is DEEP already;
+  - the delta adds more than about 100 lines outside the earlier attempt's
+    diff;
   - an earlier attempt failed on a regression or an e2e test, rather than a
     defect in the feature itself;
   - you can't tell what changed: no `Reviewed:` line, the sha won't fetch, or
     the range-diff doesn't line up.
+A delta that touches shared code other features use (helpers, components,
+config) stays a re-review, widened to those users: find them (grep the
+imports), run the e2e specs that cover them, and walk each screen that uses
+the changed code, at desktop and narrow width. Name what you walked in the
+verdict.
 
 MAIN CHECK and FINAL PASS still run the whole suite, so they catch what a
 re-review leaves out.
