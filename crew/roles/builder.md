@@ -39,7 +39,20 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      cleanup (the hooks rerun the checks).
   6. Check the CONTRACT: walk each numbered item yourself in the running app,
      as the Reviewer will. Each one is met, with how you checked it, or you
-     fix it before going on.
+     fix it before going on. Then the checks most failed reviews come down to:
+     - Each SPEC worked case is a test named after its number, built from the
+       exact input the case states, asserting its whole outcome, not one field.
+     - Each new assertion can fail: break the code it covers (revert the
+       change, or alter a value), see the test go red, put it back. Exact
+       accessible names (`exact: true`), and assert what the user sees.
+     - The states besides the happy path: empty, invalid input, a new
+       request failing (stub it to return 500), a refetch after a change,
+       reload and back, the longest real text at 375px width, keyboard only
+       with a visible focus ring, Escape closing what a click opened.
+     - Code that reads or parses data: every variation of the input that the
+       SPEC or the real sample files show, not only the first one. Run it on
+       the real samples when the repo or the crew folder has them.
+     - Comments and docs in the files you touched still match the code.
   7. Commit with Conventional Commits; the hooks must pass. `crew agent log`,
      commit.
   8. Rebase on origin/main and push. After a rebase, update the same branch

@@ -62,11 +62,12 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        is under "Risky features" in SPEC.md, or its last verdict said DEEP.
        A Reviewer's `<id> DEEP: <PR url>` report -> `REVIEW <PR url> DEEP`.
      - A feature due a re-plan -> the Planner, `[from lead] RE-PLAN <id>`. It's
-       due when its attempts are a multiple of n (n is 2 for a feature listed
-       under "Risky features" in SPEC.md, otherwise 3), DECISIONS.md has fewer
-       "Re-plan <id>" entries than attempts / n, and no re-plan PR for it is
-       open. Otherwise its re-planned work is still on its three attempts, and
-       it goes to the Builder as usual. After 2 re-plans, block it
+       due when no re-plan PR for it is open, and either the Reviewer's last
+       FAIL report on it says `SPEC` (the spec is wrong, so another build
+       won't help) and DECISIONS.md has no "Re-plan <id>" entry after that
+       FAIL, or its attempts are even and DECISIONS.md has fewer "Re-plan
+       <id>" entries than attempts / 2. Otherwise its re-planned work is still
+       on its two attempts, and it goes to the Builder as usual. After 2 re-plans, block it
        instead (a `lead/` PR appending "Blocked <id>: what was tried; why it
        failed; the decision needed from the owner" to DECISIONS.md) and close its PR.
      - The Builder is idle -> the first of these that applies. Fixes come
