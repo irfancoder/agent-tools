@@ -159,6 +159,14 @@ my_space() { hc get "$HC_TERMINAL_ID" --json 2>/dev/null | jq -r '.labels["herdr
 # the program first reports; empty if no such live terminal. (`hc get` has the
 # status as {state, msg}; `hc ls` rows have just the state.)
 hc_status() { hc get "$1" --json 2>/dev/null | jq -r 'select(.state == "live") | .status.state // "starting"' 2>/dev/null || true; }
+# hc_clear <name>: clear an agent's context, and wait until it's done. Sent
+# without this terminal's id: from an agent's terminal (a lead's), hc wraps the
+# text in <hc from=...>, and a wrapped /clear reaches the agent as a message,
+# not the command.
+hc_clear() {
+  env -u HC_TERMINAL_ID "$hc_bin" send "$1" /clear >/dev/null
+  hc wait "$1" --timeout 60 >/dev/null 2>&1 || true
+}
 # hc_running <key>=<value>: true if a live terminal has that label (team=<repo>,
 # reka=<repo>, crew=<repo>: one of each per repo).
 hc_running() { [ "$(hc ls --label "$1" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
@@ -265,9 +273,9 @@ timings_hooks() {
 # hooks, and impeccable's launcher allowed (its setup, detect and shot steps),
 # which auto mode would otherwise refuse as an unknown binary that downloads
 # its engine. Same rules as crew/settings.sh.
-agent_settings() {
+agent_settings() { # agent_settings [<allow rule>...]: with these allowed too
   jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
-    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}'
+    (["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"] + $ARGS.positional)}}' --args "$@"
 }
 # `<tool> time`, the hook itself: the hook's JSON on stdin, one line out to the
 # file. It prints nothing (a UserPromptSubmit hook's output goes into the

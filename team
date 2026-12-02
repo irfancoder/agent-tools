@@ -16,6 +16,7 @@ usage() {
                                         open the team on the current repo, from a terminal in the app;
                                         one team per repo, and teams on other repos alongside
   team times                            how long each role took, from this repo's timings
+  team clear <terminal>                 (the lead) clear a helper's context before its next task
   team version                          the installed version (also -v, --version)
   team help                             this help (also -h, --help)
 
@@ -86,7 +87,7 @@ start_team() {
   # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
   local settings timings
   timings="$(timings_file "$main")"
-  settings="$(agent_settings)"
+  settings="$(agent_settings "Bash(team clear:*)")" # the lead clears its helpers
   # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]:
   # start it, wait until it's ready, and print its address.
   spawn() {
@@ -114,6 +115,7 @@ cmd="${1:-}"; shift || true
 case "$cmd" in
   start) start_team "$@" ;;
   time) time_hook ;;
+  clear) hc_clear "${1:?usage: team clear <terminal>}" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   version|-v|--version) echo "team $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
