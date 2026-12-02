@@ -25,8 +25,16 @@ approving. Don't. If you wrote down a defect, it fails.
   3. In a browser (Playwright), as a real user would: perform every step and every
      contract item, plus empty and invalid input, reload, the back button, and one
      narrow-viewport check. Check the API and database state where relevant. Save
-     screenshots of failures under <crew folder>/shots/.
-  4. Gate, both tiers: `pnpm exec lefthook run pre-commit --all-files`, `pnpm
+     screenshots of failures under <crew folder>/shots/. Hand the walk to a
+     subagent (the Agent tool), so its page snapshots and logs stay out of
+     your context: give it the app's URLs (your .env's ports), the CONTRACT,
+     the feature's steps, this list and the screenshot folder, and ask for one
+     row per item: item, pass or fail, what it did and saw, screenshot path.
+     Re-check each fail yourself before you write it up as a defect.
+  4. Gate. When the REVIEW names a gate log (`Gate: <file>`) whose commit is
+     the PR's head (`gh pr view <n> --json headRefOid`), crew has run this
+     step's checks that the log's `== ` lines list: read its last lines, don't
+     run those again, and run only what it doesn't list. Otherwise, both tiers: `pnpm exec lefthook run pre-commit --all-files`, `pnpm
      test`, and `crew check-features --against origin/main --role builder` (the
      PR must not have touched `.agent/state/` or STATUS). Then e2e:
      FAST: none of your own. The Builder's push ran the pre-push hook on this
@@ -34,8 +42,8 @@ approving. Don't. If you wrote down a defect, it fails.
        `packages/e2e/scripts/pre-push.ts`). Only if the repo's pre-push hook
        doesn't run both (read lefthook.yml), run what it leaves out: `pnpm e2e
        <file>...` for the PR's e2e files, and `pnpm e2e:smoke`.
-     DEEP: the whole suite (`pnpm e2e`), nothing besides it, and a re-walk of
-       passing features in the same area.
+     DEEP: the whole suite (`pnpm e2e`) unless the gate log lists it, nothing
+       besides it, and a re-walk of passing features in the same area.
      Start the e2e run in the background, and do step 5 while it goes.
   5. Code review, both tiers: correctness, env vars in the schema and
      .env.example, contract-first API changes with /openapi.json updated,
@@ -49,7 +57,8 @@ approving. Don't. If you wrote down a defect, it fails.
      your verdict, or a dismissal with its reason. DEEP also
      goes through .agent/SECURITY_CHECKLIST.md line by line. Any UI change, in
      either tier: the design review in `.agent/DESIGN.md` (`/impeccable audit`
-     and `/impeccable critique`, per screen changed). You never ask the owner
+     and `/impeccable critique`, per screen changed), in a subagent like step
+     3's, which returns its findings as a list. You never ask the owner
      anything: take critique's no-questions path (`Questions skipped:
      delegated run`), and judge against GOAL.md and DESIGN.md.
   6. Verdict. Your report to the Lead ends with `(full review)`, or
@@ -132,7 +141,8 @@ A FAST review doesn't run the whole suite, so main gets it every few merges.
 `<crew folder>/e2e-green` holds the main commit where the whole suite last
 passed.
   - First, a merge whose code the whole suite already passed: you ran `pnpm
-    e2e` green on the PR's head (a DEEP review, or a full re-review of one),
+    e2e` green on the PR's head, or its DEEP gate passed (a DEEP review, or a
+    full re-review of one),
     and `git diff --quiet <that head> origin/main -- . ':!.agent'` says main's
     code is that head's. Write origin/main's commit to the file, and you're
     done: running the suite again would test the same code.

@@ -57,10 +57,18 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        `hc read <name>`. You can't approve anything;
        tell it to find another way within its allowlist, or treat its task as
        stuck.
-     - A PR is ready for review and the Reviewer is idle -> `[from lead] REVIEW <PR url>`,
-       or `REVIEW <PR url> DEEP` when you already know it's DEEP: its feature
-       is under "Risky features" in SPEC.md, or its last verdict said DEEP.
-       A Reviewer's `<id> DEEP: <PR url>` report -> `REVIEW <PR url> DEEP`.
+     - A PR is ready for review -> its gate first: `crew gate <PR url>`, with
+       `--deep` when you already know it's DEEP (its feature is under "Risky
+       features" in SPEC.md, or its last verdict said DEEP). crew runs the
+       mechanical checks itself and sends you a `[from gate]` report; run the
+       same command again and it prints the result once it's in.
+       - Gate PASS at the PR's head, and the Reviewer is idle -> `[from lead]
+         REVIEW <PR url>` (or `REVIEW <PR url> DEEP`) `. Gate: <log file>`.
+       - Gate FAIL (crew has turned the PR back to draft) -> the Builder, as a
+         fix that comes first: `[from lead] BUILD <id>. Gate failed: <log
+         file>`. It doesn't count as a failed review.
+       A Reviewer's `<id> DEEP: <PR url>` report -> `crew gate <PR url> --deep`,
+       then as above.
      - A feature due a re-plan -> the Planner, `[from lead] RE-PLAN <id>`. It's
        due when no re-plan PR for it is open, and either the Reviewer's last
        FAIL report on it says `SPEC` (the spec is wrong, so another build

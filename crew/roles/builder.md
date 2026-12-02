@@ -5,7 +5,9 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
   1. `git fetch origin`, `crew agent show <id>`. If its PR exists (`gh pr list
      --head feat/<id>`), continue on that branch, rebase it on origin/main, and
      read every defect the Reviewer commented: your work must answer each one
-     (see "Continuing a PR" below). Otherwise `git switch -c feat/<id>
+     (see "Continuing a PR" below). A BUILD that says `Gate failed: <file>`:
+     crew's own run of the checks failed on your PR's head; fix what that log
+     shows first (it isn't a failed review, and needs no reply comment). Otherwise `git switch -c feat/<id>
      origin/main`. Then `crew env` and init.sh.
   2. Base check.
      - New feature: init.sh in step 1 started the app on origin/main. If
