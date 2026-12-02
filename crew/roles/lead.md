@@ -59,8 +59,9 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        stuck.
      - A PR is ready for review and the Reviewer is idle -> `[from lead] REVIEW <PR url>`.
      - A feature due a re-plan -> the Planner, `[from lead] RE-PLAN <id>`. It's
-       due when its attempts are a multiple of 3 (3, 6), DECISIONS.md has fewer
-       "Re-plan <id>" entries than attempts / 3, and no re-plan PR for it is
+       due when its attempts are a multiple of n (n is 2 for a feature listed
+       under "Risky features" in SPEC.md, otherwise 3), DECISIONS.md has fewer
+       "Re-plan <id>" entries than attempts / n, and no re-plan PR for it is
        open. Otherwise its re-planned work is still on its three attempts, and
        it goes to the Builder as usual. After 2 re-plans, block it
        instead (a `lead/` PR appending "Blocked <id>: what was tried; why it

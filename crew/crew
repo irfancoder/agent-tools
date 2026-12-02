@@ -619,6 +619,13 @@ env_here() {
   node "$wt/scripts/env.ts" --force
 }
 
+# replan_every <id> < SPEC.md: after how many failed reviews a feature is
+# re-planned (and its re-planned work gets as many of its own): 2 for one the
+# planner listed under "## Risky features" ("- <id>: why"), otherwise 3.
+replan_every() {
+  awk -v id="$1" '/^## /{ r = ($0 ~ /^## Risky features/) } r && index($0, "- " id ":") == 1 { f = 1 } END { print f ? 2 : 3 }'
+}
+
 # --- crew agent: the .agent/ state, compactly ------------------------------
 # Run in an agent's worktree, so a run doesn't read whole files. Projects
 # ship no agent tooling; this is agent-kit's old `pnpm agent`, moved here.
@@ -663,9 +670,7 @@ agent_cmd() {
       save '.attempts += 1'
       s="$(jq .attempts "$state")"
       echo "ATTEMPTS: $s"
-      # Every third failure: the 3rd re-plans it, and the re-planned work
-      # gets three attempts of its own before the 6th.
-      [ $((s % 3)) -ne 0 ] || echo REPLAN ;;
+      [ $((s % $({ cat .agent/SPEC.md 2>/dev/null || true; } | replan_every "$id"))) -ne 0 ] || echo REPLAN ;;
     log) [ -n "$id" ] || die "usage: crew agent log '<role> | <ticket> | <what changed> | <what's next>'"; plog "$id${note:+ $note}" ;;
     *) die "usage: crew agent <status|show|pass|unpass|fail|log> [args]" ;;
   esac
@@ -741,7 +746,7 @@ record_cmd() { # record_cmd fail|unpass <id> [<why>]
   if [ "$what" = fail ]; then
     k=$(($(attempts_on_main "$id") + $(cat "$home"/records/*-"$id" 2>/dev/null | grep -c "^fail $id " || true)))
     echo "ATTEMPTS: $k"
-    [ $((k % 3)) -ne 0 ] || echo REPLAN # as crew agent fail
+    [ $((k % $({ main_file .agent/SPEC.md || true; } | replan_every "$id"))) -ne 0 ] || echo REPLAN # as crew agent fail
   fi
   echo "queued: on $default in a few minutes, through its own PR"
 }

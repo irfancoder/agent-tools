@@ -25,7 +25,9 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      When the Lead's BUILD message names an answers file, read it first. API
      change: `packages/contracts` first; /openapi.json must show it. New env var:
      the env schema and .env.example. Use subagents only to read, never for edits.
-  4. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's
+  4. A feature listed under "Risky features" in SPEC.md: each of its worked
+     test cases there becomes a test, named after the case, and the CONTRACT
+     lists them. Add unit tests and an e2e test for the feature's steps, following AGENTS.md's
      e2e rules (they say when to tag it `@smoke`). Run only your feature's e2e
      test files and any you changed (`pnpm e2e <file>...`), never the whole
      suite (`pnpm e2e` with no file): the Reviewer runs that. The push in step
