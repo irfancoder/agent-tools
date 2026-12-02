@@ -295,9 +295,9 @@ timings_hooks() {
 # hooks, and impeccable's launcher allowed (its setup, detect and shot steps),
 # which auto mode would otherwise refuse as an unknown binary that downloads
 # its engine. Same rules as crew/settings.sh.
-agent_settings() { # agent_settings [<allow rule>...]: with these allowed too
+agent_settings() {
   jq -cn --argjson hooks "$(timings_hooks)" '{hooks: $hooks, permissions: {allow:
-    (["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"] + $ARGS.positional)}}' --args "$@"
+    ["Bash(*skills/impeccable/scripts/impeccable)", "Bash(*skills/impeccable/scripts/impeccable *)"]}}'
 }
 # `<tool> time`, the hook itself: the hook's JSON on stdin, one line out to the
 # file. It prints nothing (a UserPromptSubmit hook's output goes into the

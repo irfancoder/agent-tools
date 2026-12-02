@@ -91,7 +91,7 @@ start_team() {
   # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
   local settings timings
   timings="$(timings_file "$main")"
-  settings="$(agent_settings "Bash(team clear:*)")" # the lead clears its helpers
+  settings="$(agent_settings | jq -c '.permissions.allow += ["Bash(team clear:*)"]')" # the lead clears its helpers
   # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]:
   # start it, wait until it's ready, and print its address.
   spawn() {
