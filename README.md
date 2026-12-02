@@ -95,6 +95,8 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 - how long finished work waits for review
 - how long each ticket takes end to end
 
+**Usage.** `team usage` and `crew usage <repo>` read the agents' Claude Code transcripts and show each role's tokens and context per call, and what they would cost at Claude API prices. On the Claude plan that isn't a bill, but tokens are what run into the plan's usage limits. A crew writes its run's report to its folder when it finishes.
+
 ## Designs
 
 [`.design/`](docs/design-format.md) is the format `reka` writes: a design's screens, states, copy and acceptance checks, kept in the repo. An engineer, any coding agent or `team`'s lead can build from it.

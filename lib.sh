@@ -285,7 +285,7 @@ time_hook() {
   local f="${AGENT_TOOLS_TIMINGS:-}" role="${AGENT_TOOLS_ROLE:-}"
   { [ -n "$f" ] && [ -n "$role" ] && { [ -d "${f%/*}" ] || mkdir -p "${f%/*}"; } \
     && jq -c --arg tool "$ui_name" --arg role "$role" '
-      {ts: (now | floor), $tool, $role}
+      {ts: (now | floor), $tool, $role, session: .session_id}
       + if .hook_event_name == "UserPromptSubmit"
         then {event: "start", msg: ((.prompt // "") | sub("^\\s*<hc[^>]*>\\s*"; "") | split("\n")[0] | .[:200])}
         else {event: "stop"} end' >> "$f"; } >/dev/null 2>&1 || true
@@ -312,15 +312,14 @@ timings_report() {
   [ -s "$f" ] || die "no timings yet for $(basename "$1") ($f): they start with the next $ui_name start"
   pauses="$(timings_dir)/pauses.jsonl"
   [ -f "$pauses" ] || pauses=/dev/null
-  jq -nr --arg tool "$ui_name" --arg lead "$lead_role" --slurpfile pauses "$pauses" -f <(timings_jq) "$f"
+  jq -nr --arg tool "$ui_name" --arg lead "$lead_role" --slurpfile pauses "$pauses" -f <(jq_defs; timings_jq) "$f"
 }
 timings_jq() {
   cat <<'JQ'
 def dur: if . == null then "-" else (floor) as $s
-  | if $s >= 3600 then "\($s / 3600 | floor)h\($s % 3600 / 60 | floor | tostring | if length < 2 then "0" + . else . end)m"
+  | if $s >= 3600 then "\($s / 3600 | floor)h\($s % 3600 / 60 | floor | pad2)m"
     elif $s >= 60 then "\($s / 60 | floor)m" else "\($s)s" end end;
-def stats: sort | [length, (if length > 0 then .[(length - 1) / 2 | floor] else null end | dur),
-  (if length > 0 then .[(length * 0.9 | ceil) - 1] else null end | dur)];
+def stats: [length, (if length > 0 then pct(0.5) else null end | dur), (if length > 0 then pct(0.9) else null end | dur)];
 def row($w): [range(0; length) as $i | .[$i] | tostring | . + (" " * ([($w[$i] // 0) - length, 1] | max))]
   | join("") | rtrimstr(" ");
 def base: sub("[/.]+$"; "") | sub(".*/"; "");
@@ -406,5 +405,109 @@ windows as $w
    | [.[0].subj, ($end - .[0].from - paused(.[0].from; $end; $w) | dur),
       "\(map(select(is(["build", "fix"]))) | length) builds",
       "\(map(select(is(["review", "re-review"]))) | length) reviews"] | row([12, 8, 10]))
+JQ
+}
+
+# --- usage: tokens and API-equivalent cost, from the agents' transcripts ----
+# `team usage` and `crew usage`, to compare one run with the next. Each API
+# response is counted once (message id and request id), subagents included.
+claude_projects() { echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"; }
+# claude_project <dir>: the Claude Code project folder of sessions run in dir.
+claude_project() { echo "$(claude_projects)/$(printf %s "$1" | sed 's/[^[:alnum:]]/-/g')"; }
+# transcripts_in <role> <project folder> [<session id>]: "<role><TAB><file>"
+# for each of its transcripts (or that session's), subagents included.
+transcripts_in() {
+  local f s="${3:-*}"
+  # shellcheck disable=SC2231 # $s is a glob on purpose: * or one session id
+  for f in "$2"/$s.jsonl "$2"/$s/subagents/*.jsonl; do [ ! -f "$f" ] || printf '%s\t%s\n' "$1" "$f"; done
+}
+to_utc() { date -u -d "$1" +%Y-%m-%dT%H:%M:%S || die "not a time: $1"; } # to_utc <time>: ISO UTC
+# usage_window [--since <time>] [--until <time>]: sets the caller's local
+# usage_since and usage_until.
+usage_window() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --since) usage_since="$(to_utc "${2:?--since needs a time}")"; shift 2 ;;
+      --until) usage_until="$(to_utc "${2:?--until needs a time}")"; shift 2 ;;
+      *) die "unknown option $1 ($ui_name help)" ;;
+    esac
+  done
+}
+# usage_team <main checkout> [window]: team's agents work in your checkout,
+# beside your own sessions, so its sessions are the ones its timing hooks
+# recorded, each with its role.
+usage_team() {
+  local main="$1" sessions role sid d usage_since="" usage_until=""; shift
+  usage_window "$@"
+  sessions="$(jq -r --arg tool "$ui_name" 'select(.tool == $tool and .session) | [.role, .session] | @tsv' "$(timings_file "$main")" 2>/dev/null | sort -u)"
+  [ -n "$sessions" ] || die "no team sessions recorded for $(basename "$main") yet: team records them from its next start on"
+  while IFS=$'\t' read -r role sid; do
+    for d in "$(claude_projects)"/*/; do [ ! -f "$d$sid.jsonl" ] || transcripts_in "$role" "${d%/}" "$sid"; done
+  done <<<"$sessions" | usage_report "team on $(basename "$main")" "$usage_since" "$usage_until"
+}
+# usage_report <title> <since> <until> [<n> <what>]: "<role><TAB><file>" lines
+# in, a Markdown report out. since and until: ISO UTC, or empty. With n and
+# what ("passing features"), it adds the cost of one.
+usage_report() {
+  local title="$1" since="$2" until="$3" n="${4:-0}" what="${5:-}" role f f_list
+  local -A files=()
+  while IFS=$'\t' read -r role f; do files[$role]+="$f"$'\n'; done
+  for role in "${!files[@]}"; do
+    mapfile -t f_list < <(printf %s "${files[$role]}")
+    grep -h '"output_tokens"' "${f_list[@]}" | jq -c --arg role "$role" --arg since "$since" --arg until "$until" '
+      select((.message | type) == "object" and .message.usage and .message.model != "<synthetic>"
+        and (.timestamp // "") >= $since and ($until == "" or .timestamp <= $until))
+      | .message.usage as $u | ($u.cache_creation.ephemeral_1h_input_tokens // 0) as $w1
+      | {$role, tr: "\(.sessionId) \(.agentId // "")", id: "\(.message.id) \(.requestId // "")",
+         t: .timestamp, model: .message.model, in: ($u.input_tokens // 0), out: ($u.output_tokens // 0),
+         w5: (($u.cache_creation_input_tokens // 0) - $w1), $w1, rd: ($u.cache_read_input_tokens // 0)}' 2>/dev/null || true
+  done | jq -rs --arg title "$title" --argjson n "$n" --arg what "$what" -f <(jq_defs; usage_jq)
+}
+# Shared by the timings and usage reports.
+jq_defs() {
+  cat <<'JQ'
+def pad2: tostring | if length < 2 then "0" + . else . end;
+def pct($p): sort | .[(length * $p | ceil) - 1];
+JQ
+}
+usage_jq() {
+  cat <<'JQ'
+# Per million tokens: input, output, cache read, cache write 5 min / 1 h
+# (Claude API reference, Nov 2026). A model not listed is counted, not priced.
+def prices: {"claude-opus-5-5": [4, 20, 0.2, 5, 8], "claude-sonnet-5-5": [2, 10, 0.1, 2.5, 4],
+  "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125, 0.2], "claude-fable-5-2": [8, 40, 0.2, 10, 16]};
+def parts: prices[.model] as $p | if $p then
+  {in: (.in * $p[0]), out: (.out * $p[1]), rd: (.rd * $p[2]), w: (.w5 * $p[3] + .w1 * $p[4])} | map_values(. / 1e6)
+  else {in: 0, out: 0, rd: 0, w: 0} end;
+def cost: parts | add;
+def tok: if . >= 1e9 then "\(. / 1e7 | round / 100)B" elif . >= 1e6 then "\(. / 1e5 | round / 10)M"
+  elif . >= 1e3 then "\(. / 1e3 | round)K" else tostring end;
+def usd: (. * 100 | round) as $c | "$\($c / 100 | floor).\($c % 100 | pad2)";
+def share($t): if $t > 0 then . / $t * 100 | round else 0 end;
+def time: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+def short: sub("^claude-"; "") | sub("-(?<v>[0-9]+)-(?<w>[0-9]+)$"; " \(.v).\(.w)");
+# A row's cells from Transcripts to Cache reads, for a role's calls or all of them.
+def cells: "\(map(.tr) | unique | length) | \(length) | \(map(.out) | add | tok) | \(map(.w5 + .w1) | add | tok) | \(map(.rd) | add | tok)";
+
+group_by(.id) | map(max_by(.out)) as $calls
+| if ($calls | length) == 0 then "No model calls found for \($title)." else
+  ($calls | map(parts) | {rd: (map(.rd) | add), w: (map(.w) | add), out: (map(.out) | add), in: (map(.in) | add)}) as $k
+  | ($k | add) as $total
+  | ($calls | map(.t | time)) as $ts
+  | "# Usage: \($title)", "",
+    "\($ts | min | strftime("%Y-%m-%d %H:%M")) to \($ts | max | strftime("%Y-%m-%d %H:%M")) UTC, \((($ts | max) - ($ts | min)) / 360 | round / 10) h. Cost is API-equivalent, at Claude API prices; on the Claude plan it isn't a bill.", "",
+    "| Role | Models | Transcripts | Calls | Output | Cache writes | Cache reads | Context per call: median / p90 / max | Cost |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
+    ($calls | group_by(.role) | sort_by(-(map(cost) | add))[]
+      | map(.in + .w5 + .w1 + .rd) as $c
+      | "| \(.[0].role) | \(group_by(.model) | sort_by(-length) | map("\(.[0].model | short)\(if length < 20 then " (\(length) calls)" else "" end)") | join(", ")) | \(cells) | \($c | pct(0.5) | tok) / \($c | pct(0.9) | tok) / \($c | max | tok) | \(map(cost) | add | usd) |"),
+    "| **Total** | | \($calls | cells) | | **\($total | usd)** |",
+    "",
+    "Cost by kind of token: cache reads \($k.rd | usd) (\($k.rd | share($total))%), cache writes \($k.w | usd) (\($k.w | share($total))%), output \($k.out | usd) (\($k.out | share($total))%), new input \($k.in | usd). Cache writes kept 5 minutes: \($calls | map(.w5) | add | tok) tokens; kept 1 hour, at 1.6 times the price: \($calls | map(.w1) | add | tok).",
+    (if $n > 0 then "", "\($n) \($what): about \($total / $n | usd) each." else empty end),
+    ($calls | map(select(prices[.model] == null) | .model) | unique
+      | if length > 0 then "", "Not priced (no price on record): \(join(", ")). Their tokens are in the table." else empty end),
+    "", "Context per call: new input, cache writes and cache reads. Transcripts: each session and subagent."
+  end
 JQ
 }
