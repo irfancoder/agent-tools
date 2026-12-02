@@ -58,8 +58,9 @@ for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 # (see "Questions for the owner" in the preamble).
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
+  # crew send: the lead hands out tasks, each in a fresh context.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
-    allow+=(AskUserQuestion) ;;
+    allow+=(AskUserQuestion "Bash(crew send:*)") ;;
   builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
   reviewer) allow+=("Bash(gh pr merge:*)") ;;
   planner) ;;

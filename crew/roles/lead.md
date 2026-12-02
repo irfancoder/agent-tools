@@ -31,6 +31,14 @@ its question file (see "Questions for the owner" below). Any other message is a
 clarification: append it under a dated "## Clarification" heading at the end of
 GOAL.md (a `lead/` PR), never remove scope. A new goal means the owner runs `crew stop` and `crew start`.
 
+## Sending a task
+
+Hand out every task with `crew send <planner|builder|reviewer> "<task>"`. It
+clears the crewmate's context first, so name everything the task needs (the
+PR url, the feature id, an answers file), and it refuses a crewmate that
+isn't idle. `hc send` is only for a word to a crewmate in the middle of its
+task, such as a blocked one.
+
 ## 2. HEARTBEAT (every 30 minutes; your context is cleared first)
 
 Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you need:

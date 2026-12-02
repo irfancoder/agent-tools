@@ -36,6 +36,7 @@ usage() {
 
 # Used by the crew itself
   crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
+  crew send <role> <task>    (the lead) a crewmate's next task, in a fresh context: /clear, then the task
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
@@ -265,7 +266,7 @@ write_launchers() {
       umask 077
       exec > "$home/launch-$r"
       printf '#!/usr/bin/env bash\n'
-      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_ROLE "$r" CREW_DEFAULT "$default" \
+      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$r" CREW_DEFAULT "$default" \
         GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
       printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$r" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
       k=0
@@ -655,6 +656,28 @@ agent_cmd() {
   esac
 }
 
+# --- crew send: a crewmate's next task, in a fresh context -----------------
+# Everything a task needs is in the repo, its PR and the crew folder, so each
+# one starts from a cleared context. tasks.log keeps every task sent.
+send_task() { # send_task <role> <task>...
+  local role="${1:-}" st task
+  shift || true
+  task="$*"; task="${task#"[from lead] "}"
+  [[ " ${roles[*]:1} " == *" $role "* ]] || die "usage: crew send <${roles[*]:1}> <task>"
+  [ -n "$task" ] || die "usage: crew send $role <task>"
+  st="$(hc_status "$slug-$role")"
+  case "$st" in
+    idle|done) ;;
+    "") die "the $role isn't running ($slug-$role)" ;;
+    *) die "the $role is $st: send it a task only once it's idle (hc read $slug-$role shows why)" ;;
+  esac
+  hc_clear "$slug-$role"
+  hc send "$slug-$role" "[from lead] $task" >/dev/null
+  printf '%s %s %s\n' "$(date -Is)" "$role" "$task" >> "$home/tasks.log"
+  echo "sent to the $role, in a fresh context: $task"
+}
+last_task() { awk -v r="$1" '$2 == r { t = $0 } END { sub(/^[^ ]+ [^ ]+ /, "", t); print t }' "$home/tasks.log" 2>/dev/null || true; } # last_task <role>
+
 # --- status, heartbeat, serve, remove -------------------------------------
 summary() { # one line: STATUS, passing, retrying
   local s all
@@ -683,8 +706,10 @@ status_one() {
   echo
   local -A state
   while IFS=$'\t' read -r r st; do state[$r]="$st"; done < <(jq -r --arg p "$slug-" '.[] | [(.name | ltrimstr($p)), .status // "starting"] | @tsv' <<<"$agents")
+  local task
   for r in "${roles[@]}"; do
-    printf '  %s %s\n' "$(ui_role "$r" 12)" "$(ui_state "${state[$r]:-not running}")"
+    task="$(last_task "$r")"
+    printf '  %s %s%s\n' "$(ui_role "$r" 12)" "$(ui_state "${state[$r]:-not running}")" "${task:+  $(ui_dim "last task: ${task:0:70}")}"
   done
   if [ -f "$tokenfile" ]; then
     printf '\n%s\n' "$(ui_accent_c "Open PRs")"
@@ -736,8 +761,7 @@ heartbeat() {
     log "skip: everyone busy, main unchanged"; return 0
   fi
   echo "$head" > "$home/last-main"
-  hc send "$lead" /clear >/dev/null
-  hc wait "$lead" --timeout 60 >/dev/null 2>&1 || true
+  hc_clear "$lead"
   hc send "$lead" HEARTBEAT >/dev/null
   log "HEARTBEAT sent"
 }
@@ -973,6 +997,8 @@ case "$cmd" in
   unpause) unpause ;;
   env) env_here ;;
   agent) agent_cmd "$@" ;;
+  # From the lead's terminal, whose launcher sets these: no load, no git.
+  send) slug="${CREW_SLUG:?crew send runs in a crew lead terminal}" home="${CREW_HOME:?}"; send_task "$@" ;;
   heartbeat) load "${1:?}"; heartbeat || true ;;
   heartbeat-loop) load "${1:?}"; heartbeat_loop ;;
   serve) serve "$@" ;;

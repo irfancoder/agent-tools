@@ -73,7 +73,7 @@ still `status: open` is asked again once you carry on. On a yes, check the file
 against the world first: the branch and its HEAD in the work folder, the
 `review-<n>.md` files, and the helpers (`hc ls`). Where they disagree, the
 world wins: fix `state.md` and tell the user what you found. Then pick up at that
-step, sending the helper its message again from scratch (`/clear` first),
+step, sending the helper its message again from scratch (`team clear` first),
 since it remembers nothing.
 
 Read the repo's `CLAUDE.md`/`AGENTS.md` first: project rules win over this
@@ -109,8 +109,9 @@ start other agents and never kill the helpers; the user closes the tabs.
 Every message you send a helper must end with
 "Report to me with hc send <your address> when done or stuck." (your address
 is `$HC_TERMINAL_ID`), because helpers' context gets cleared between tasks.
-Before giving a helper a new ticket or a new review round, send it `/clear`
-and wait for it to go idle. Never clear a helper whose questions are still
+Before giving a helper a new ticket or a new review round, clear it with
+`team clear <helper>`, which returns once its context is cleared (a `/clear`
+you `hc send` yourself arrives as a message, not the command). Never clear a helper whose questions are still
 with the user: it needs its context to carry on from the answers.
 
 1. **Plan.** Settle the work folder first (see above). `hc send <planner> "PLAN. Cycle folder: <cycle>. Work folder:
@@ -139,7 +140,7 @@ with the user: it needs its context to carry on from the answers.
    folder: <work folder>. Build the plan. Report to me ..."`.
 4. **Review.** When the builder reports its commits are ready, snapshot
    `git rev-parse HEAD` and `git status --porcelain`. Clear the reviewer
-   (`/clear`, then wait for idle) so each round is a fresh review. Then
+   (`team clear <reviewer>`) so each round is a fresh review. Then
    `hc send <reviewer> "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
    Previous is the snapshot sha from the last round (the commit the
    reviewer last graded); in round 1 it is `none`.
