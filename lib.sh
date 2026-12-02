@@ -387,7 +387,7 @@ windows as $w
 | [inputs | select(.tool == $tool) | if .msg then .msg |= unwrap else . end] | sort_by(.ts) as $ev
 | if ($ev | length) == 0 then "No \($tool) timings yet.\n" | halt_error(0) else . end
 # PR url -> ticket, from any message that names a feature and then its PR:
-# the builder's "<id> ready: <url>", the reviewer's "<id> FAIL (1 of 3): <url>".
+# the builder's "<id> ready: <url>", the reviewer's "<id> FAIL (1 of 2): <url>".
 | ([$ev[] | .msg // "" | capture("(?<id>\(idre)).*?(?<url>\(prre))") | {(.url): .id}] | add // {}) as $prs
 # The reviewer's reports to the lead, each with the tickets it names.
 | [$ev[] | select(.role == $lead and ((.msg // "") | startswith("[from reviewer]")))

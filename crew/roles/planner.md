@@ -14,8 +14,7 @@ On `plan/initial` off the latest origin/main:
     `## Risky features`: each feature that touches money or balances, a ledger,
     scheduled or year-end jobs, a migration, or auth, as `- <id>: <why>`, then
     its worked test cases (given these inputs and this state, expect exactly
-    this), enough to pin the rules down. A risky feature gets a DEEP review and
-    is re-planned after 2 failed reviews, not 3.
+    this), enough to pin the rules down. A risky feature gets a DEEP review.
   - `.agent/DECISIONS.md`: stack and architecture choices, one entry each, with
     the reason. agent-kit's stack is the default; record every departure and why.
   - `.agent/feature_list.json`, matching feature_list.schema.json: EVERY behaviour
@@ -33,9 +32,10 @@ On `plan/initial` off the latest origin/main:
 `gh pr create` (title "plan: initial"; if an open issue asks to plan the project,
 put "Closes #<n>" in the body), then report `[from planner] plan ready: <PR url>, <n> features`.
 
-## RE-PLAN <id> (from the Lead, after every 3 failed attempts, or 2 for a risky one)
+## RE-PLAN <id> (from the Lead, after every 2 failed attempts, or one the Reviewer marked SPEC)
 
-Read the defects in the feature's PR comments. Then, on `plan/replan-<id>`:
+Read the defects in the feature's PR comments; the ones marked `(spec)` are
+where the Reviewer found the spec, not the build, at fault. Then, on `plan/replan-<id>`:
 either add smaller features (new ids) that the original depends_on, or record a
 different approach in DECISIONS.md, or, if it's truly impossible within GOAL.md,
 say so and recommend blocking. Never delete or reword an item, and never change

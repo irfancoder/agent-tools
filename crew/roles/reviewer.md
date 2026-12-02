@@ -64,12 +64,14 @@ approving. Don't. If you wrote down a defect, it fails.
        Report `[from reviewer] <id> PASS, merged`, then see MAIN CHECK.
      FAIL: `gh pr comment <n>` with numbered defects (expected / actual / repro
        steps / screenshot path) and a last line `Reviewed: <PR head sha>`,
-       then `gh pr ready <n> --undo`. Don't fix the
-       code. Count the attempt with `crew record fail <id>`: it prints ATTEMPTS
-       (and REPLAN every third), and puts it on main through its own PR within a
-       few minutes, with no more from you. Report
-       `[from reviewer] <id> FAIL (<k> of 3): <PR url>`, and REPLAN if it
-       printed it.
+       then `gh pr ready <n> --undo`. Mark a defect `(spec)` when the Builder
+       did what SPEC.md or the CONTRACT says and the spec itself is wrong,
+       unclear or contradicts real data: more building won't fix it. Don't fix
+       the code. Count the attempt with `crew record fail <id>`: it prints
+       ATTEMPTS (and REPLAN every second), and puts it on main through its own
+       PR within a few minutes, with no more from you. Report
+       `[from reviewer] <id> FAIL (<k> of 2): <PR url>`, then REPLAN if it
+       printed it, or SPEC if any defect is marked `(spec)`.
   7. `crew agent log` on the branch you leave last, then end.
 
 ## RE-REVIEW (attempt 2 or 3 of a PR)
