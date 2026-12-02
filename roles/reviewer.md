@@ -36,6 +36,10 @@ passing it. Don't. If you wrote down a must-fix defect, it fails.
    other code depends on; or changes more than about 300 lines
    (`git diff --shortstat <base>...HEAD`, not counting lockfiles and
    generated files). Otherwise **FAST**.
+   The lead's ROUND says `Tier: fast` or `Tier: deep`, and you run on that
+   tier's model. A fast round that you find is DEEP: stop here, write no
+   review, report `DEEP: <why>` to the lead and end; it sends the round again
+   as deep. A deep round is reviewed at DEEP.
 3. Read the whole diff, then the code around it.
 4. Run checks, by tier. Use the commands the project's CLAUDE.md, AGENTS.md or
    package scripts give; don't assume any particular toolchain.

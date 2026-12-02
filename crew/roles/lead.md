@@ -57,7 +57,10 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        `hc read <name>`. You can't approve anything;
        tell it to find another way within its allowlist, or treat its task as
        stuck.
-     - A PR is ready for review and the Reviewer is idle -> `[from lead] REVIEW <PR url>`.
+     - A PR is ready for review and the Reviewer is idle -> `[from lead] REVIEW <PR url>`,
+       or `REVIEW <PR url> DEEP` when you already know it's DEEP: its feature
+       is under "Risky features" in SPEC.md, or its last verdict said DEEP.
+       A Reviewer's `<id> DEEP: <PR url>` report -> `REVIEW <PR url> DEEP`.
      - A feature due a re-plan -> the Planner, `[from lead] RE-PLAN <id>`. It's
        due when its attempts are a multiple of n (n is 2 for a feature listed
        under "Risky features" in SPEC.md, otherwise 3), DECISIONS.md has fewer

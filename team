@@ -18,7 +18,8 @@ usage() {
   team times                            how long each role took, from this repo's timings
   team usage [--since <time>] [--until <time>]
                                         tokens and API-equivalent cost by role, from the agents' transcripts
-  team clear <terminal>                 (the lead) clear a helper's context before its next task
+  team clear <terminal> [fast|deep]     (the lead) clear a helper's context before its next task;
+                                        with a tier, the reviewer starts again on that tier's model
   team version                          the installed version (also -v, --version)
   team help                             this help (also -h, --help)
 
@@ -75,6 +76,7 @@ start_team() {
     require_trust "$home" "$(dirname "$home")"
   fi
   mkdir -p "$home/.agent-cycles"
+  models_save "$home/.agent-cycles/models" # for team clear's review tiers
 
   ui_banner "$(basename "$repo") · $mode mode · default branch $default"
   # In this terminal's space in the app (a space of its own if it has none):
@@ -93,11 +95,12 @@ start_team() {
   # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]:
   # start it, wait until it's ready, and print its address.
   spawn() {
-    local role="$1" tab="$2" parent="$3" addr; shift 3
+    local role="$1" tab="$2" parent="$3" addr m; shift 3
+    m="${models[$role]}"; [ "$role" != reviewer ] || m="$(review_model fast)" # most rounds are fast: see team clear
     addr="$(hc_spawn "$t$role" "$home" "$space" "$repo:$tab" "$parent" --label "team=$slug" --label "role=$role" -- \
-      env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "${models[$role]}" --settings "$settings" \
+      env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "$m" --settings "$settings" \
         --append-system-prompt-file "$roles/$role.md" "$@")"
-    ui_ready "$role" "$t$role" "${models[$role]}" >&2 || die "the $role didn't start; see the $tab tab in the app"
+    ui_ready "$role" "$t$role" "$m" >&2 || die "the $role didn't start; see the $tab tab in the app"
     echo "$addr"
   }
   lead="$(spawn lead lead --no-parent)"
@@ -113,11 +116,26 @@ start_team() {
   ui_hint "hc kill ${t}lead ends the team."
 }
 
+# team_clear <terminal> [fast|deep]: a helper in a fresh context; for a review
+# round, on its tier's model (the team's, saved at team start beside the
+# cycle folders in its folder).
+team_clear() {
+  local t="${1:?usage: team clear <terminal> [fast|deep]}" m=""
+  case "${2:-}" in
+    "") ;;
+    fast|deep)
+      models_from "$(hc get "$t" --json | jq -r .cwd)/.agent-cycles/models"
+      m="$(review_model "$2")" ;;
+    *) die "usage: team clear <terminal> [fast|deep]" ;;
+  esac
+  hc_fresh "$t" "$m" || die "$t didn't start again${m:+ on $m}; see the helpers' tab in the app"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   start) start_team "$@" ;;
   time) time_hook ;;
-  clear) hc_clear "${1:?usage: team clear <terminal>}" ;;
+  clear) team_clear "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   usage) usage_team "$(main_checkout "$(this_repo)")" "$@" ;;
   version|-v|--version) echo "team $(ui_version)" ;;
