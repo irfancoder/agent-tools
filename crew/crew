@@ -182,8 +182,7 @@ pause() { # pause [<ISO UTC>]
     until="${until:0:16}"
     [ "$(date -u +%Y-%m-%dT%H:%M)" \< "$until" ] || die "$until UTC has passed (it's $(date -u +%H:%M) UTC now); give a later time, or nothing to pause until crew unpause"
   fi
-  mkdir -p "$cfg"; echo "$until" > "$cfg/pause"
-  pauses_log pause "$until"
+  set_pause "$until"
   ui_ok "Every crew is paused $(paused). Working agents stop at their next step."
   ui_hint "crew unpause lifts it."
 }
@@ -737,15 +736,98 @@ status_all() {
   [ "$n" -gt 0 ] || { ui_hint "No crews yet."; ui_hint "crew new <name> starts a project; crew start <repo> opens a crew on one."; }
 }
 
+# --- agents stopped by an error ------------------------------------------------
+# An agent stopped by an API error shows as `error` in hc and waits for a
+# message. Its transcript says which error (Claude Code marks them):
+#   rate_limit   pause every crew until it resets (the agent, out of usage,
+#                can't run crew pause), then tell it to carry on
+#   others       one nudge to carry on, then an issue for the owner; at once
+#                for authentication_failed (an expired login)
+# error-<role> in the crew folder: "nudged" or "told", until it works again.
+api_error() { # api_error <role>: its newest API error as JSON {error, t, text}, or nothing
+  local f
+  # shellcheck disable=SC2012 # session files are named by UUID; ls -t finds the newest
+  f="$(ls -t "$(claude_project "$home/wt-$1")"/*.jsonl 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || return 0
+  tail -n 200 "$f" | grep '"isApiErrorMessage":true' | tail -n1 \
+    | jq -c '{error: (.error // "unknown"), t: (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), text: ([.message.content[]?.text // empty] | join(" "))}' 2>/dev/null || true
+}
+# limit_reset <message> <epoch of the error>: when that limit resets (epoch):
+# the first such time after the error. Nothing if the message gives none.
+limit_re='resets ([^(]*[^ (])( \(([^)]+)\))?'
+limit_reset() {
+  local when s; local -a tz=()
+  [[ "$1" =~ $limit_re ]] || return 0
+  when="${BASH_REMATCH[1]//,/}"
+  [ -z "${BASH_REMATCH[3]}" ] || tz=("TZ=${BASH_REMATCH[3]}") # none given: this machine's zone
+  # A bare time ("3:30am") is on the error's day, in the limit's time zone.
+  [[ ! "$when" =~ ^[0-9]{1,2}(:[0-9]{2})?\ ?[ap]m$ ]] || when="$(env "${tz[@]}" date -d "@$2" +%F) $when"
+  s="$(env "${tz[@]}" date -d "$when" +%s 2>/dev/null)" || return 0
+  [ "$s" -gt "$2" ] || s=$((s + 86400))
+  echo "$s"
+}
+set_pause() { mkdir -p "$cfg"; echo "$1" > "$cfg/pause"; pauses_log pause "$1"; } # set_pause <until>
+tell_owner() { # tell_owner <role> <error>: an issue
+  local title="crew: the $1 is stopped: $2" body
+  body="The $1 on this repo's crew stopped with this error, and didn't get going again on its own:"$'\n\n'"    $2"$'\n\n'"Its terminal is $slug-$1, in the crew's space in the Herdr app. Once it's fixed (for an expired login, \`/login\` in any Claude Code), the next heartbeat carries on."
+  ghr issue create --repo "$ghname" --title "$title" --body "$body" --label needs-decision </dev/null >/dev/null 2>&1 \
+    || ghr issue create --repo "$ghname" --title "$title" --body "$body" </dev/null >/dev/null 2>&1 \
+    || { log "couldn't open an issue for the $1's error: $2"; return 0; }
+  log "issue opened: the $1 is stopped: $2"
+}
+# watch_errors <terminals JSON>: each crewmate in error. Sets lead_free once the
+# lead's usage limit has reset (the heartbeat then wakes it).
+watch_errors() {
+  local role st e kind text reset until was now state
+  now="$(date +%s)"
+  while IFS=$'\t' read -r role st; do
+    state="$home/error-$role"
+    if [ "$st" != error ]; then [ ! -e "$state" ] || rm -f "$state"; continue; fi
+    e="$(api_error "$role")"
+    kind="$(jq -r '.error // empty' <<<"$e")" text="$(jq -r '.text // empty' <<<"$e")"
+    text="${text:-an error, with none in its transcript}"
+    case "$kind" in
+      rate_limit)
+        reset="$(limit_reset "$text" "$(jq -r .t <<<"$e")")"
+        reset="${reset:-$((now + 3600))}" # a reset it can't read: look again in an hour
+        until="$(date -u -d "@$((reset + 60))" +%Y-%m-%dT%H:%M)"
+        if [ "$((reset + 60))" -gt "$now" ]; then
+          was="$(cat "$cfg/pause" 2>/dev/null || true)"
+          if [ "$was" != indefinite ] && [[ "$was" < "$until" ]]; then
+            set_pause "$until"; log "usage limit (the $role: $text): every crew paused until $until UTC"
+          fi
+        elif [ -z "$(paused)" ]; then # it has reset
+          if [ "$role" = lead ]; then lead_free=1
+          else
+            hc send "$slug-$role" "[from lead] The usage limit has reset. Carry on with your task from where you stopped: $(last_task "$role")" </dev/null >/dev/null 2>&1 || true
+            log "the $role carries on after the usage limit"
+          fi
+        fi ;;
+      authentication_failed)
+        [ "$(cat "$state" 2>/dev/null || true)" = told ] || { tell_owner "$role" "$text"; echo told > "$state"; } ;;
+      *)
+        [ -z "$(paused)" ] || continue # a nudge would only meet the pause
+        case "$(cat "$state" 2>/dev/null || true)" in
+          "") hc send "$slug-$role" "[from lead] Your last step stopped with an error. Carry on from where you stopped." </dev/null >/dev/null 2>&1 || true
+              echo nudged > "$state"; log "nudged the $role after: $text" ;;
+          nudged) tell_owner "$role" "$text"; echo told > "$state" ;;
+        esac ;;
+    esac
+  done < <(jq -r --arg s "$slug-" '.[] | select(.name | startswith($s)) | [(.name | ltrimstr($s)), .status // "starting"]
+    | select(.[0] | IN($ARGS.positional[])) | @tsv' --args "${roles[@]}" <<<"$1")
+}
+
 # One heartbeat: clear the lead and send it HEARTBEAT, if it's due. Returns 1
 # once STATUS on main is DONE or BLOCKED, which ends the heartbeat terminal.
 heartbeat() {
-  local s st until head helpers
+  local s st until head helpers lead_free=""
   [ -f "$home/KICKOFF" ] || return 0
+  local all; all="$(terminals)"
+  watch_errors "$all"
   until="$(paused)"
   if [ -n "$until" ]; then log "skip: paused $until"; return 0; fi
-  local all; all="$(terminals)"
   st="$(jq -r --arg n "$lead" '.[] | select(.name == $n) | .status // "starting"' <<<"$all")"
+  [ -z "$lead_free" ] || st=idle # stopped by a usage limit that has reset: the HEARTBEAT wakes it
   case "$st" in
     idle|done) ;;
     "") log "skip: no lead running"; return 0 ;;
@@ -772,11 +854,20 @@ heartbeat() {
   hc send "$lead" HEARTBEAT >/dev/null
   log "HEARTBEAT sent"
 }
-# The heartbeat pane's program: a heartbeat every 30 minutes, logged on screen.
+# The heartbeat pane's program: a heartbeat every 30 minutes, logged on screen,
+# and one a minute after a pause with a time ends, so work resumes when a usage
+# limit resets rather than at the next half hour.
+beat_wait() {
+  local until s
+  until="$(cat "$cfg/pause" 2>/dev/null || true)"
+  if ! [[ "$until" =~ ^[0-9]{4}- ]] || ! s="$(date -u -d "${until}Z" +%s 2>/dev/null)"; then echo 1800; return; fi
+  s=$((s - $(date +%s) + 60))
+  if [ "$s" -gt 0 ] && [ "$s" -lt 1800 ]; then echo "$s"; else echo 1800; fi
+}
 heartbeat_loop() {
   log_echo=1
   log "heartbeat for $repo: every 30 minutes, once the goal is agreed"
-  while sleep 1800; do heartbeat || break; done
+  while sleep "$(beat_wait)"; do heartbeat || break; done
   log "heartbeat ended"
 }
 

@@ -122,7 +122,7 @@ crewmate's recommendation, and an empty `answer:`.
     task again: `[from lead] BUILD <id>. Answers: <file>` (or the planner's
     task, for a planner's question).
 
-Usage limits: see the hard rules. Heartbeats skip until the pause ends.
+Usage limits: see the hard rules.
 
 ## 3. DONE check
 
