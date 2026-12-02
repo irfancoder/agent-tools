@@ -75,13 +75,14 @@ Do exactly one pass, then end. Don't re-read AGENTS.md for it; this is all you n
        a. A `main e2e RED` report from the Reviewer that no `fix/` PR answers
           yet -> a `fix/` task naming the failing tests and the suspect commits.
        b. A failed review: a draft `feat/` PR whose feature is in RETRYING in
-          `crew agent status`, and isn't blocked, waiting on a question or due
-          a re-plan -> `[from lead] BUILD <id>` (the Builder carries on with its
-          PR). Several: the one whose PR was updated longest ago
+          `crew agent status`, and isn't blocked, waiting on a question, due
+          a re-plan, or waiting on features a re-plan added to its
+          depends_on (they pass first) -> `[from lead] BUILD <id>` (the
+          Builder carries on with its PR, a re-planned one included). Several: the one whose PR was updated longest ago
           (`updatedAt`).
        c. A new feature, but only while fewer than 2 `feat/` PRs are open
-          (ready for review, or failed and waiting; one waiting on a question
-          doesn't count) -> the first ready feature that isn't blocked or
+          (ready for review, or failed and waiting; one waiting on a question,
+          or on the features its re-plan added, doesn't count) -> the first ready feature that isn't blocked or
           waiting on a question, and doesn't depend on one that is: `NEXT` in
           `crew agent status`, or the next in READY. The design ticket comes
           before any UI feature (see DESIGN.md). `[from lead] BUILD <id>`.

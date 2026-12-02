@@ -54,8 +54,9 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
 
   - Fix only what the defects need. No refactors, renames or cleanups
     elsewhere: the Reviewer re-reviews only what changed since its last
-    review, and edits beyond the defects make it review everything again. If
-    a fix truly needs code outside the earlier diff, say so in your reply.
+    review, and every edit beyond the defects widens that, or makes it review
+    everything again. If a fix truly needs code outside the earlier diff, say
+    so in your reply.
   - Commit each defect's fix on its own: `fix(<id>): defect <k>, <what>`.
   - If you think a defect is wrong, don't change the code for it: give your
     reason and evidence in the reply. The Reviewer decides.

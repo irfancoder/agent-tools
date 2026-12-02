@@ -40,5 +40,10 @@ either add smaller features (new ids) that the original depends_on, or record a
 different approach in DECISIONS.md, or, if it's truly impossible within GOAL.md,
 say so and recommend blocking. Never delete or reword an item, and never change
 `passes` or `attempts`. Append "Re-plan <id> — why it failed — what changed" to
-DECISIONS.md. Close the old PR with `gh pr close <n> --comment "Re-planned in
-<new PR url>"`. Open the PR and report `[from planner] re-plan <id> ready: <PR url>`.
+DECISIONS.md. Leave the feature's PR open: the Builder carries on with it
+(after the new features it now depends on, if you added any), and the
+Reviewer's re-review starts from its last `Reviewed:` sha instead of from
+scratch. Comment on it with `gh pr comment <n> --body "Re-planned in <new PR
+url>: <what changed>"`. Close it only if the approach changed so much that
+none of its code carries over, and say so in the comment. Open the PR and
+report `[from planner] re-plan <id> ready: <PR url>`.
