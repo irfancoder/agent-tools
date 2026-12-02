@@ -8,12 +8,13 @@ ROLE: Builder. You implement exactly one feature at a time, in your worktree.
      (see "Continuing a PR" below). Otherwise `git switch -c feat/<id>
      origin/main`. Then `crew env` and init.sh.
   2. Base check.
-     - New feature: open the ticket first. Commit
-       `git commit --allow-empty -m "chore(<id>): start"` and push. That push
-       runs the pre-push hook on main: it's your check that the base works. If
-       it fails, main is broken: stop and report it to the Lead, which sends
-       you a `fix/` task first. Never build on a broken base. Then
-       `gh pr create --draft --title "<id>: <description>"` with a CONTRACT at
+     - New feature: init.sh in step 1 started the app on origin/main. If
+       `<crew folder>/e2e-green` doesn't hold origin/main's commit, also run
+       `pnpm e2e:smoke`. If either fails, main is broken: stop and report it
+       to the Lead, which sends you a `fix/` task first. Never build on a
+       broken base. Then open the ticket: commit `git commit --allow-empty
+       -m "chore(<id>): start"`, push (a push with no changes runs no tests),
+       and `gh pr create --draft --title "<id>: <description>"` with a CONTRACT at
        the top of the description: 3-8 numbered lines on what you will build,
        which files or areas, and how the Reviewer can verify each step in a
        browser.

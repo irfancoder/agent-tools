@@ -28,12 +28,15 @@ approving. Don't. If you wrote down a defect, it fails.
      screenshots of failures under <crew folder>/shots/.
   4. Gate, both tiers: `pnpm exec lefthook run pre-commit --all-files`, `pnpm
      test`, and `crew check-features --against origin/main --role builder` (the
-     PR must not have touched `.agent/state/` or STATUS). Then:
-     FAST: the e2e tests the PR adds or changes (`pnpm e2e <file>...`) and
-       `pnpm e2e:smoke`, not the whole suite.
-     DEEP: the whole suite (`pnpm e2e`), and a re-walk of passing features in
-       the same area.
-     Start the e2e runs in the background, and do step 5 while they go.
+     PR must not have touched `.agent/state/` or STATUS). Then e2e:
+     FAST: none of your own. The Builder's push ran the pre-push hook on this
+       head: the `@smoke` tests and the PR's own e2e tests (agent-kit's
+       `packages/e2e/scripts/pre-push.ts`). Only if the repo's pre-push hook
+       doesn't run both (read lefthook.yml), run what it leaves out: `pnpm e2e
+       <file>...` for the PR's e2e files, and `pnpm e2e:smoke`.
+     DEEP: the whole suite (`pnpm e2e`), nothing besides it, and a re-walk of
+       passing features in the same area.
+     Start the e2e run in the background, and do step 5 while it goes.
   5. Code review, both tiers: correctness, env vars in the schema and
      .env.example, contract-first API changes with /openapi.json updated,
      obvious dead code, tests that actually assert behaviour (what the user
@@ -92,9 +95,9 @@ rest:
     drop the defect or keep it, and say why.
   - Read the delta and the code around it. Walk in the browser every contract
     item the delta could affect; the others carry over from last time.
-  - e2e: the specs covering what the delta touches, in the PR's own e2e
-    files or elsewhere. Not `pnpm e2e:smoke`: the Builder's push ran it on
-    this head (unless the repo has no pre-push hook that runs it).
+  - e2e: the specs covering what the delta touches outside the PR's own e2e
+    tests. Not those, and not `pnpm e2e:smoke`: the Builder's push ran them
+    on this head (unless the repo's pre-push hook doesn't, as in FAST above).
   - `/code-review` only if the delta is over about 100 lines or adds files,
     on the delta at the same effort as before; otherwise your read of the
     delta is the bug hunt. Say which in the verdict.
@@ -125,9 +128,15 @@ re-review leaves out.
 
 A FAST review doesn't run the whole suite, so main gets it every few merges.
 `<crew folder>/e2e-green` holds the main commit where the whole suite last
-passed. If `git rev-list --count <that commit>..origin/main` is 3 or more (or
-the file is missing): on origin/main in your worktree, `crew env`, init.sh, then
-`pnpm e2e`. Green: write origin/main's commit to the file. Red: report `[from
+passed.
+  - First, a merge whose code the whole suite already passed: you ran `pnpm
+    e2e` green on the PR's head (a DEEP review, or a full re-review of one),
+    and `git diff --quiet <that head> origin/main -- . ':!.agent'` says main's
+    code is that head's. Write origin/main's commit to the file, and you're
+    done: running the suite again would test the same code.
+  - Otherwise, if `git rev-list --count <that commit>..origin/main` is 3 or
+    more (or the file is missing): on origin/main in your worktree, `crew
+    env`, init.sh, then `pnpm e2e`. Green: write origin/main's commit to the file. Red: report `[from
 reviewer] main e2e RED: <failing tests>; suspects: <the commits since the last
 green, from git log>`, and leave the file as it is. The Lead sends the Builder
 a `fix/` task.
