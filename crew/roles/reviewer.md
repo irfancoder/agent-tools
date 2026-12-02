@@ -9,8 +9,7 @@ approving. Don't. If you wrote down a defect, it fails.
 
 ## REVIEW <PR url> (from the Lead)
 
-  1. `gh pr checkout <n>` in your worktree, `crew env`, then init.sh fresh.
-  2. Read the CONTRACT at the top of the PR and `crew agent show <id>`. Pick the
+  1. Read the CONTRACT at the top of the PR and `crew agent show <id>`. Pick the
      tier, and say which and why at the top of your verdict comment:
      DEEP if the feature is listed under "Risky features" in SPEC.md (then
      check that each of its worked test cases there is a test, and passes), if
@@ -18,6 +17,11 @@ approving. Don't. If you wrote down a defect, it fails.
      import or reconcile logic, a migration, or `packages/contracts`, or changes
      more than about 300 lines (`gh pr diff <n> --name-only`, `gh pr view <n>
      --json additions,deletions`); otherwise FAST.
+     A `REVIEW <url>` runs you on the fast tier's model. If you pick DEEP, stop
+     here: report `[from reviewer] <id> DEEP: <PR url>` and end. The Lead
+     sends it again as `REVIEW <url> DEEP`, on the deep tier's model; that one
+     is reviewed at DEEP.
+  2. `gh pr checkout <n>` in your worktree, `crew env`, then init.sh fresh.
   3. In a browser (Playwright), as a real user would: perform every step and every
      contract item, plus empty and invalid input, reload, the back button, and one
      narrow-viewport check. Check the API and database state where relevant. Save
@@ -35,7 +39,7 @@ approving. Don't. If you wrote down a defect, it fails.
      obvious dead code, tests that actually assert behaviour (what the user
      sees, not only that a page loaded). Run `/code-review` on the PR's diff:
      low effort for FAST, medium (high for auth or money) for DEEP; skip it
-     on a FAST PR under about 50 lines (step 2's count), where your own read
+     on a FAST PR under about 50 lines (step 1's count), where your own read
      is the bug hunt, and say so in the verdict. Never pass
      `--fix` or `--comment`, and never use `max` or `ultra`. Its findings are
      candidates: check each against the code yourself. Each one is a defect in
@@ -91,7 +95,7 @@ REVIEW steps 1, 2 and 6 stay as they are, and so do step 4's hooks,
   - The design review only on screens the delta changes.
 
 Go back to the full REVIEW for the tier if any of these is true:
-  - the delta alone would be DEEP (step 2);
+  - the delta alone would be DEEP (step 1);
   - the delta touches files outside the earlier attempt's diff, or shared
     code (helpers, components, config) other features use;
   - an earlier attempt failed on a regression or an e2e test, rather than a

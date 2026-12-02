@@ -291,8 +291,10 @@ write_launchers() {
       # The lead asks the owner for decisions, so it runs in auto mode; the
       # others in dontAsk (see crew/settings.sh).
       mode=dontAsk; [ "$r" = lead ] && mode=auto
-      printf 'cd %q && exec claude --permission-mode %q --model %q --settings %q --add-dir %q --append-system-prompt-file %q\n' \
-        "$home/wt-$r" "$mode" "${models[$r]}" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
+      # The model comes after it, on the command line (`--model <model>`), so
+      # hc_fresh can start it again on another one (the reviewer's per review).
+      printf 'cd %q && exec claude --permission-mode %q --settings %q --add-dir %q --append-system-prompt-file %q "$@"\n' \
+        "$home/wt-$r" "$mode" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
     )
   done
 }
@@ -345,10 +347,12 @@ open_crew() { # open_crew start|resume
     crew heartbeat-loop "$repo" >/dev/null
   ui_ok "heartbeat: a beat every 10 minutes, beside the lead"
   sleep 1 # so the app hears of it first (see ui_ready)
+  local m
   for r in "${roles[@]}"; do
+    m="$(model_for "$r")"
     hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo helpers)" --no-parent --label "crew=$slug" --label "role=$r" \
-      -- bash "$home/launch-$r" >/dev/null
-    ui_ready "$r" "$slug-$r" "${models[$r]}" || die "the $r didn't start; see the crew's space in the app"
+      -- bash "$home/launch-$r" --model "$m" >/dev/null
+    ui_ready "$r" "$slug-$r" "$m" || die "the $r didn't start; see the crew's space in the app"
   done
 
   for r in planner builder reviewer; do
@@ -676,11 +680,24 @@ agent_cmd() {
   esac
 }
 
+# model_for <role> [<task>]: its model. The reviewer's depends on the task: a
+# REVIEW (unless marked DEEP) or a MERGE runs on reviewer-fast; a DEEP review
+# and anything else (the final pass) on the reviewer's own. Started with no
+# task, the reviewer is on reviewer-fast, as most of its tasks are.
+model_for() {
+  if [ "$1" != reviewer ]; then echo "${models[$1]}"; return; fi
+  case "${2:-REVIEW}" in
+    *REVIEW*DEEP*) review_model deep ;;
+    REVIEW*|MERGE*) review_model fast ;;
+    *) review_model deep ;;
+  esac
+}
+
 # --- crew send: a crewmate's next task, in a fresh context -----------------
 # Everything a task needs is in the repo, its PR and the crew folder, so each
 # one starts from a cleared context. tasks.log keeps every task sent.
 send_task() { # send_task <role> <task>...
-  local role="${1:-}" st task
+  local role="${1:-}" st task m
   shift || true
   task="$*"; task="${task#"[from lead] "}"
   [[ " ${roles[*]:1} " == *" $role "* ]] || die "usage: crew send <${roles[*]:1}> <task>"
@@ -691,7 +708,9 @@ send_task() { # send_task <role> <task>...
     "") die "the $role isn't running ($slug-$role)" ;;
     *) die "the $role is $st: send it a task only once it's idle (hc read $slug-$role shows why)" ;;
   esac
-  hc_clear "$slug-$role"
+  models_from "$home/models"
+  m="$(model_for "$role" "$task")"
+  hc_fresh "$slug-$role" "$m" || die "the $role didn't start again on $m; see the crew's space in the app"
   hc send "$slug-$role" "[from lead] $task" >/dev/null
   printf '%s %s %s\n' "$(date -Is)" "$role" "$task" >> "$home/tasks.log"
   echo "sent to the $role, in a fresh context: $task"
