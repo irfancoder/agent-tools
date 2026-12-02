@@ -167,6 +167,23 @@ hc_clear() {
   env -u HC_TERMINAL_ID "$hc_bin" send "$1" /clear >/dev/null
   hc wait "$1" --timeout 60 >/dev/null 2>&1 || true
 }
+# hc_fresh <terminal> [<model>]: an agent in a fresh context, on that model.
+# The same model: hc_clear. Another: it restarts in place (name, folder,
+# labels, parent) with --model swapped in its command line. Never /model,
+# which also saves the model as the user's default for every new session.
+hc_fresh() {
+  local info now cwd name; local -a argv=() opts=()
+  info="$(hc get "$1" --json)" || return 1
+  now="$(jq -r '.argv | index("--model") as $i | if $i then .[$i + 1] else "" end' <<<"$info")"
+  if [ -z "${2:-}" ] || [ "$now" = "$2" ]; then hc_clear "$1"; return; fi
+  mapfile -t argv < <(jq -r --arg m "$2" '.argv | index("--model") as $i | if $i then .[$i + 1] = $m else . + ["--model", $m] end | .[]' <<<"$info")
+  mapfile -t opts < <(jq -r '(.labels | to_entries[] | select(.key | IN("herdr.seen", "where") | not) | "--label", "\(.key)=\(.value)"),
+    (if .parent then "--parent=\(.parent)" else "--no-parent" end)' <<<"$info")
+  name="$(jq -r '.name // empty' <<<"$info")" cwd="$(jq -r .cwd <<<"$info")"
+  hc kill "$1" >/dev/null 2>&1 || true; hc rm "$1" >/dev/null 2>&1 || true
+  hc run --bg --name "${name:-$1}" --cwd "$cwd" "${opts[@]}" -- "${argv[@]}" >/dev/null || return 1
+  hc_ready "${name:-$1}"
+}
 # hc_running <key>=<value>: true if a live terminal has that label (team=<repo>,
 # reka=<repo>, crew=<repo>: one of each per repo).
 hc_running() { [ "$(hc ls --label "$1" --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
@@ -216,15 +233,19 @@ ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1" 12) $(ui_dim "$3")" $!; } #
 # tokens and whose work the hooks, e2e and an Opus reviewer all check. Then
 # ~/.config/agent-tools/models ("<role> <model>" lines) for this machine, then
 # --model <role>=<model> for one start. Aliases (opus, sonnet) follow new versions.
+# The reviewer runs Sonnet for a FAST review (reviewer-fast) and Opus for a
+# DEEP one and the final pass: the lead picks per review, and a FAST review
+# that turns out DEEP goes back to it.
 # A tool with other roles (reka) sets model_roles (their order on screen),
 # models and lead_role (the one you talk to) after this.
 model_roles="lead planner builder reviewer" lead_role=lead
-declare -A models=([lead]=opus [planner]=opus [builder]=sonnet [reviewer]=opus)
+model_keys="$model_roles reviewer-fast" # what a models file can set: the roles, and the reviewer's fast tier
+declare -A models=([lead]=opus [planner]=opus [builder]=sonnet [reviewer]=opus [reviewer-fast]=sonnet)
 models_set() { # models_set <role>=<model>...
   local kv
   for kv in "$@"; do
     [[ "$kv" == *=?* ]] && [ -n "${models[${kv%%=*}]+x}" ] \
-      || die "a model is <role>=<model>, the role being one of: $model_roles (got: $kv)"
+      || die "a model is <role>=<model>, the role being one of: $model_keys (got: $kv)"
     models[${kv%%=*}]="${kv#*=}"
   done
 }
@@ -242,8 +263,9 @@ models_resolve() {
   [ -z "${1:-}" ] || models_from "$1"
   models_set "${picks[@]}"
 }
-models_save() { local r; for r in $model_roles; do echo "$r ${models[$r]}"; done > "$1"; }
-models_line() { local r line=""; for r in $model_roles; do line+="$r ${models[$r]}, "; done; printf %s "${line%, }"; }
+models_save() { local r; for r in $model_keys; do echo "$r ${models[$r]}"; done > "$1"; }
+models_line() { local r line=""; for r in $model_keys; do line+="$r ${models[$r]}, "; done; printf %s "${line%, }"; }
+review_model() { if [ "$1" = deep ]; then echo "${models[reviewer]}"; else echo "${models[reviewer-fast]}"; fi; } # review_model fast|deep
 # models_from [file]: its "<role> <model>" lines, if it exists (default: this
 # machine's, which all the tools share, so a role of another tool is skipped).
 models_from() {

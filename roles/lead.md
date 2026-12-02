@@ -140,8 +140,12 @@ with the user: it needs its context to carry on from the answers.
    folder: <work folder>. Build the plan. Report to me ..."`.
 4. **Review.** When the builder reports its commits are ready, snapshot
    `git rev-parse HEAD` and `git status --porcelain`. Clear the reviewer
-   (`team clear <reviewer>`) so each round is a fresh review. Then
-   `hc send <reviewer> "ROUND <n>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
+   with the round's tier, so each round is a fresh review on that tier's
+   model: `team clear <reviewer> deep` if plan.md's Risk section or the last
+   round's review says DEEP, otherwise `team clear <reviewer> fast`. Then
+   `hc send <reviewer> "ROUND <n>. Tier: <fast|deep>. Cycle folder: <cycle>. Work folder: <work folder>. Branch: <branch>. Base: <base sha>. Previous: <sha>. Write review-<n>.md. Report to me ..."`.
+   If it reports `DEEP: <why>` on a fast round, `team clear <reviewer> deep`
+   and send the same ROUND with `Tier: deep`.
    Previous is the snapshot sha from the last round (the commit the
    reviewer last graded); in round 1 it is `none`.
    When it reports, check the snapshot again: if the reviewer changed the

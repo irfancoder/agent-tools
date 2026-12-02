@@ -11,7 +11,8 @@
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
 # REKA_ROLES, REKA_FORMAT and REKA_IMPECCABLE.)
 ui_name=reka ui_accent="213 207 201 165"
-model_roles="ux" lead_role=ux
+# shellcheck disable=SC2034 # lib.sh reads model_keys
+model_roles="ux" model_keys="ux" lead_role=ux
 models=([ux]=opus) # Opus: the design is the whole product here.
 
 usage() {
