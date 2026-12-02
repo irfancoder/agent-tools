@@ -12,7 +12,9 @@ approving. Don't. If you wrote down a defect, it fails.
   1. `gh pr checkout <n>` in your worktree, `crew env`, then init.sh fresh.
   2. Read the CONTRACT at the top of the PR and `crew agent show <id>`. Pick the
      tier, and say which and why at the top of your verdict comment:
-     DEEP if the PR touches auth, passwords or tokens, MCP write tools, money,
+     DEEP if the feature is listed under "Risky features" in SPEC.md (then
+     check that each of its worked test cases there is a test, and passes), if
+     the PR touches auth, passwords or tokens, MCP write tools, money,
      import or reconcile logic, a migration, or `packages/contracts`, or changes
      more than about 300 lines (`gh pr diff <n> --name-only`, `gh pr view <n>
      --json additions,deletions`); otherwise FAST.
