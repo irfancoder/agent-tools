@@ -110,7 +110,7 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 ```
 
 **Release.**
-1. Set `VERSION` to `X.Y.Z` and merge it.
+1. Set `VERSION` to `X.Y.Z`, add its notes to `CHANGELOG.md` (what changed, before and after), and merge it.
 2. Tag `vX.Y.Z`.
 3. In the tap, run `bin/update-agent-tools`. It points the `team`, `crew`, `reka` and `herdr-wt` formulae at the new tag.
 
