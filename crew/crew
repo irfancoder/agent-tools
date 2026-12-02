@@ -39,6 +39,9 @@ usage() {
 # Used by the crew itself
   crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
   crew send <role> <task>    (the lead) a crewmate's next task, in a fresh context: /clear, then the task
+  crew merge <PR>            (the lead) merge a plan/, lead/ or review/ PR, once its .agent/ checks pass
+  crew record fail|unpass <id> [<why>]
+                             (the reviewer) a failed review's attempt, or an unpass, on main through its own PR
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
@@ -158,8 +161,9 @@ layout() {
 # agent-kit, the newest v0.x release (agent-kit --help, agent-kit adopt --help).
 agent_kit() { pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$@"; }
 crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
-port_of() { # port_of <role> web|api
-  local i; for i in "${!roles[@]}"; do [ "${roles[i]}" = "$1" ] && break; done
+port_of() { # port_of <role> web|api: the clerk (crew record) comes after the four roles
+  local -a all=("${roles[@]}" clerk); local i
+  for i in "${!all[@]}"; do [ "${all[i]}" = "$1" ] && break; done
   echo $((base + i * 10 + $([ "$2" = api ] && echo 1 || echo 0)))
 }
 db_of() { echo "$(basename "$repo")_$1"; } # agent-kit's env.ts normalises it
@@ -215,7 +219,7 @@ kill_listeners() { # kill_listeners <port>...
 }
 ports_down() {
   local r ports=()
-  for r in "${roles[@]}"; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
+  for r in "${roles[@]}" clerk; do ports+=("$(port_of "$r" web)" "$(port_of "$r" api)"); done
   kill_listeners "${ports[@]}"
 }
 end_terminal() { hc kill "$1" >/dev/null 2>&1 || true; hc rm "$1" >/dev/null 2>&1 || true; }
@@ -261,24 +265,29 @@ FACTS
 # token's GitHub user, with GitHub's noreply address. hc run takes no
 # environment, so each agent starts from a launcher (mode 700) that sets it:
 # the token stays out of argv, where hc and the app would show it.
+# crew_env <role>: that environment, as export lines (also the clerk's, for
+# crew record's commits). The token's user is in identity, from the last start.
+crew_env() {
+  local login uid k=0 kv
+  read -r login uid < "$home/identity"
+  printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$1" CREW_DEFAULT "$default" \
+    GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
+  printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$1" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
+  for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
+    url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
+    printf 'export GIT_CONFIG_KEY_%s=%q GIT_CONFIG_VALUE_%s=%q\n' "$k" "${kv%%=*}" "$k" "${kv#*=}"
+    k=$((k + 1))
+  done
+}
 write_launchers() {
-  local who login uid r k kv
-  who="$(ghr api user --jq '"\(.login) \(.id)"')" || die "the token in $tokenfile can't read its own GitHub user"
-  login="${who% *}" uid="${who#* }"
+  local r
+  ghr api user --jq '"\(.login) \(.id)"' > "$home/identity" || die "the token in $tokenfile can't read its own GitHub user"
   for r in "${roles[@]}"; do
     (
       umask 077
       exec > "$home/launch-$r"
       printf '#!/usr/bin/env bash\n'
-      printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$r" CREW_DEFAULT "$default" \
-        GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
-      printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$r" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
-      k=0
-      for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
-        url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
-        printf 'export GIT_CONFIG_KEY_%s=%q GIT_CONFIG_VALUE_%s=%q\n' "$k" "${kv%%=*}" "$k" "${kv#*=}"
-        k=$((k + 1))
-      done
+      crew_env "$r"
       # The lead asks the owner for decisions, so it runs in auto mode; the
       # others in dontAsk (see crew/settings.sh).
       mode=dontAsk; [ "$r" = lead ] && mode=auto
@@ -329,12 +338,12 @@ open_crew() { # open_crew start|resume
   # The crew's space has two tabs: heartbeat | lead, and planner | builder |
   # reviewer. The heartbeat goes first: the app names a new space after its
   # first terminal's folder (the crew folder, named after the repo), and it
-  # logs each beat in its pane. It runs `crew heartbeat` every 30 minutes
+  # logs each beat in its pane. It runs `crew heartbeat` every 10 minutes
   # until STATUS on main is DONE or BLOCKED. None of these terminals is
   # anyone's child, so closing your terminal ends nothing.
   hc_spawn "$slug-heartbeat" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=heartbeat -- \
     crew heartbeat-loop "$repo" >/dev/null
-  ui_ok "heartbeat: a beat every 30 minutes, beside the lead"
+  ui_ok "heartbeat: a beat every 10 minutes, beside the lead"
   sleep 1 # so the app hears of it first (see ui_ready)
   for r in "${roles[@]}"; do
     hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo helpers)" --no-parent --label "crew=$slug" --label "role=$r" \
@@ -473,15 +482,17 @@ new_project() {
 # it compares with where the branch left it (the merge base), so what main
 # gained since isn't taken for the branch's own change.
 check_features() {
-  local against="" role="${CREW_ROLE:-}" src=index
+  local against="" ref="" head=HEAD role="${CREW_ROLE:-}" src=index
   while [ $# -gt 0 ]; do
     case "$1" in
-      --against) against="$(git merge-base "$2" HEAD)" || die "check-features: no merge base with $2"; src=HEAD; shift 2 ;;
+      --against) ref="$2"; shift 2 ;;
+      --head) head="$2"; shift 2 ;; # a commit to check, not the checkout (with --against)
       --role) role="$2"; shift 2 ;;
       --worktree) src=worktree; shift ;;
       *) die "check-features: unknown argument $1" ;;
     esac
   done
+  if [ -n "$ref" ]; then src="$head"; against="$(git merge-base "$ref" "$head")" || die "check-features: no merge base with $ref"; fi
   [ -n "$role" ] || die "check-features: no role (set CREW_ROLE or pass --role)"
   read_at() { # read_at <src> <path>
     case "$1" in
@@ -682,6 +693,99 @@ send_task() { # send_task <role> <task>...
 }
 last_task() { awk -v r="$1" '$2 == r { t = $0 } END { sub(/^[^ ]+ [^ ]+ /, "", t); print t }' "$home/tasks.log" 2>/dev/null || true; } # last_task <role>
 
+# --- crew merge: a bookkeeping PR, merged by script ----------------------------
+# plan/, lead/ and review/ PRs change only .agent/ (and .claude/settings.json),
+# so a script can check them: who may change what (check-features, against the
+# PR's head) and the repo's own schema check, from an archive of that head. No
+# agent spends a turn on the merge. A fix/ PR, or one GitHub won't merge (a
+# conflict), goes to the reviewer (MERGE).
+merge_pr() { # merge_pr <PR url or number>
+  local info n branch head role bad rc tmp
+  info="$(ghr pr view "$1" --repo "$ghname" --json number,url,headRefName,headRefOid,state,files)" || die "no such PR on $ghname: $1"
+  read -r n branch head < <(jq -r '"\(.number) \(.headRefName) \(.headRefOid)"' <<<"$info")
+  [ "$(jq -r .state <<<"$info")" = OPEN ] || die "#$n isn't open"
+  case "$branch" in
+    plan/*) role=planner ;; lead/*) role=lead ;; review/*) role=reviewer ;;
+    *) die "#$n is on $branch: crew merge takes plan/, lead/ and review/ PRs; a fix/ PR goes to the reviewer (MERGE)" ;;
+  esac
+  bad="$(jq -r '.files[].path | select(startswith(".agent/") or . == ".claude/settings.json" | not)' <<<"$info")"
+  [ -z "$bad" ] || die "#$n changes more than .agent/ (${bad//$'\n'/ }): send it to the reviewer (MERGE)"
+  git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$repo" fetch --quiet origin "refs/pull/$n/head" || die "couldn't fetch #$n"
+  git -C "$repo" fetch --quiet origin "$default"
+  (cd "$repo" && check_features --against "origin/$default" --head "$head" --role "$role") || die "#$n: the .agent/ check failed (above)"
+  tmp="$(mktemp -d)"
+  git -C "$repo" archive "$head" .agent scripts | tar -x -C "$tmp"
+  rc=0; [ ! -f "$tmp/scripts/check-agent-state.ts" ] || (cd "$tmp" && node scripts/check-agent-state.ts) || rc=$?
+  rm -rf "$tmp"
+  [ "$rc" = 0 ] || die "#$n: the repo's .agent/ check failed (above)"
+  ghr pr merge "$n" --repo "$ghname" --squash --match-head-commit "$head" >/dev/null \
+    || die "GitHub didn't merge #$n (a conflict with $default? then send it to the reviewer: MERGE)"
+  echo "merged: $(jq -r .url <<<"$info")"
+}
+
+# --- crew record: review state on main, by script -----------------------------
+# A failed review's attempt, or a final pass's unpass, goes on main in a review/
+# PR. The reviewer only asks: `crew record` queues it in records/ and answers at
+# once. Each minute the heartbeat terminal puts what's queued in one commit, in
+# wt-clerk (a worktree with its own ports and database), through every hook the
+# repo runs; pushes it as the crew; and merges it with crew merge.
+attempts_on_main() { states_main | jq --arg id "$1" '.[$id].attempts // 0'; } # after a fetch
+record_cmd() { # record_cmd fail|unpass <id> [<why>]
+  local what="${1:-}" id="${2:-}" why="${*:3}" k
+  case "$what" in fail|unpass) ;; *) die "usage: crew record fail <id> | crew record unpass <id> <why>" ;; esac
+  [ "$what" = fail ] || [ -n "$why" ] || die "usage: crew record unpass <id> <why>"
+  fetch
+  main_file "$features" | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null || die "unknown feature id: ${id:-(none)}"
+  mkdir -p "$home/records"
+  printf '%s\n' "$what $id $why" > "$home/records/$(date +%s%N)-$id"
+  if [ "$what" = fail ]; then
+    k=$(($(attempts_on_main "$id") + $(cat "$home"/records/*-"$id" 2>/dev/null | grep -c "^fail $id " || true)))
+    echo "ATTEMPTS: $k"
+    [ $((k % 3)) -ne 0 ] || echo REPLAN # as crew agent fail
+  fi
+  echo "queued: on $default in a few minutes, through its own PR"
+}
+# clerk_record <record file>...: those records, in one commit and PR, merged.
+# Every step is checked by hand: set -e doesn't hold in a subshell that's an
+# if's condition, which is how clerk_work calls it.
+clerk_record() {
+  local wt="$home/wt-clerk"
+  (
+    eval "$(crew_env clerk)" || exit 1
+    [ -d "$wt" ] || git -C "$repo" worktree add --quiet --detach "$wt" "origin/$default" || exit 1
+    cd "$wt" || exit 1
+    git fetch --quiet origin "$default" || exit 1
+    git checkout --quiet --force -B "review/records-$(date +%s)" "origin/$default" || exit 1
+    write_env clerk || exit 1
+    [ ! -x .agent/init.sh ] || ./.agent/init.sh >/dev/null || exit 1
+    local f what id why made="" url
+    for f in "$@"; do
+      read -r what id why < "$f"
+      agent_cmd "$what" "$id" "$why" >/dev/null || exit 1
+      made+="${made:+, }$what $id"
+    done
+    git add .agent && git commit --quiet -m "chore: review state ($made)" || exit 1
+    git push --quiet -u origin HEAD || exit 1
+    url="$(gh pr create --repo "$ghname" --base "$default" --title "chore: review state ($made)" \
+      --body "Review state, recorded by crew for the reviewer (\`crew record\`).")" || exit 1
+    merge_pr "$url" || exit 1
+    git checkout --quiet --detach "origin/$default"
+  )
+}
+# The queued records, each minute. If they fail (a broken main fails the hooks),
+# the queue waits 10 minutes, and keeps its order.
+clerk_work() {
+  local -a f=()
+  [ "$(date +%s)" -ge "$(cat "$home/clerk-wait" 2>/dev/null || echo 0)" ] || return 0
+  shopt -s nullglob; f=("$home"/records/*); shopt -u nullglob
+  [ ${#f[@]} -gt 0 ] || return 0
+  if clerk_record "${f[@]}" >> "$home/clerk.log" 2>&1; then
+    rm -f "${f[@]}" "$home/clerk-wait"; log "recorded on $default: ${#f[@]} review state change(s)"
+  else
+    echo $(($(date +%s) + 600)) > "$home/clerk-wait"; log "couldn't record review state on $default; again in 10 minutes ($home/clerk.log)"
+  fi
+}
+
 # --- status, heartbeat, serve, remove -------------------------------------
 features_main() { with_state "$(main_file "$features" || echo '[]')" "$(states_main)"; } # main's features, with review state (after a fetch)
 summary() { # one line: STATUS, passing, retrying
@@ -817,10 +921,19 @@ watch_errors() {
     | select(.[0] | IN($ARGS.positional[])) | @tsv' --args "${roles[@]}" <<<"$1")
 }
 
+# What the lead routes on: main, the open PRs, each crewmate's state and the
+# questions' states, as one hash.
+route_state() { # route_state <terminals JSON>
+  { git -C "$home/wt-lead" rev-parse "origin/$default"
+    ghr pr list --repo "$ghname" --state open --json number,isDraft,headRefOid --jq '.[] | "\(.number) \(.isDraft) \(.headRefOid)"' 2>/dev/null || echo "no PR list"
+    jq -r '.[] | "\(.name) \(.status // "starting" | if . == "done" then "idle" else . end)"' <<<"$1" | sort
+    grep -h '^status:' "$home"/questions/*.md 2>/dev/null || true
+  } | git hash-object --stdin
+}
 # One heartbeat: clear the lead and send it HEARTBEAT, if it's due. Returns 1
 # once STATUS on main is DONE or BLOCKED, which ends the heartbeat terminal.
 heartbeat() {
-  local s st until head helpers lead_free=""
+  local s st until fp lead_free=""
   [ -f "$home/KICKOFF" ] || return 0
   local all; all="$(terminals)"
   watch_errors "$all"
@@ -843,31 +956,38 @@ heartbeat() {
       return 1 ;;
     BLOCKED) usage_save; log "stop: STATUS $s"; return 1 ;;
   esac
-  # Nothing to route while every crewmate is busy and main hasn't moved.
-  head="$(git -C "$home/wt-lead" rev-parse "origin/$default")"
-  helpers="$(jq -r --arg s "$slug" '[.[] | select(.name | IN($s + "-planner", $s + "-builder", $s + "-reviewer")) | .status] | join(" ")' <<<"$all")"
-  if [ "$helpers" = "working working working" ] && [ "$head" = "$(cat "$home/last-main" 2>/dev/null || true)" ]; then
-    log "skip: everyone busy, main unchanged"; return 0
+  # Nothing new since the last HEARTBEAT: the lead would route the same way.
+  # It still gets one every 2 hours, for its check on a stalled run.
+  fp="$(route_state "$all")"
+  if [ -z "$lead_free" ] && [ "$fp" = "$(cat "$home/last-beat" 2>/dev/null)" ] && [ -n "$(find "$home/last-beat" -mmin -120)" ]; then
+    log "skip: nothing new to route"; return 0
   fi
-  echo "$head" > "$home/last-main"
+  echo "$fp" > "$home/last-beat"
   hc_clear "$lead"
   hc send "$lead" HEARTBEAT >/dev/null
   log "HEARTBEAT sent"
 }
-# The heartbeat pane's program: a heartbeat every 30 minutes, logged on screen,
-# and one a minute after a pause with a time ends, so work resumes when a usage
-# limit resets rather than at the next half hour.
+# The heartbeat pane's program, logged on screen: each minute, the records
+# waiting (crew record); every 10 minutes a heartbeat, and one a minute after a
+# pause with a time ends, so work resumes when a usage limit resets.
 beat_wait() {
   local until s
   until="$(cat "$cfg/pause" 2>/dev/null || true)"
-  if ! [[ "$until" =~ ^[0-9]{4}- ]] || ! s="$(date -u -d "${until}Z" +%s 2>/dev/null)"; then echo 1800; return; fi
+  if ! [[ "$until" =~ ^[0-9]{4}- ]] || ! s="$(date -u -d "${until}Z" +%s 2>/dev/null)"; then echo 600; return; fi
   s=$((s - $(date +%s) + 60))
-  if [ "$s" -gt 0 ] && [ "$s" -lt 1800 ]; then echo "$s"; else echo 1800; fi
+  if [ "$s" -gt 0 ] && [ "$s" -lt 600 ]; then echo "$s"; else echo 600; fi
 }
 heartbeat_loop() {
+  local next
   log_echo=1
-  log "heartbeat for $repo: every 30 minutes, once the goal is agreed"
-  while sleep "$(beat_wait)"; do heartbeat || break; done
+  log "heartbeat for $repo: every 10 minutes once the goal is agreed, waking the lead when there's something new"
+  next=$(($(date +%s) + $(beat_wait)))
+  while sleep 60; do
+    clerk_work
+    [ "$(date +%s)" -ge "$next" ] || continue
+    heartbeat || break
+    next=$(($(date +%s) + $(beat_wait)))
+  done
   log "heartbeat ended"
 }
 
@@ -988,7 +1108,7 @@ remove() {
   ports_down
   preview_stop
   preview_drop
-  for r in "${roles[@]}"; do
+  for r in "${roles[@]}" clerk; do
     [ ! -d "$home/wt-$r" ] || drop_worktree "$home/wt-$r"
   done
   rm -rf "$home"
@@ -1116,6 +1236,8 @@ case "$cmd" in
   unpause) unpause ;;
   env) env_here ;;
   agent) agent_cmd "$@" ;;
+  merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
+  record) load "${CREW_REPO:-.}"; record_cmd "$@" ;;
   # From the lead's terminal, whose launcher sets these: no load, no git.
   send) slug="${CREW_SLUG:?crew send runs in a crew lead terminal}" home="${CREW_HOME:?}"; send_task "$@" ;;
   heartbeat) load "${1:?}"; heartbeat || true ;;

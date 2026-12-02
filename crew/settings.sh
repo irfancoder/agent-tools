@@ -58,11 +58,12 @@ for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 # (see "Questions for the owner" in the preamble).
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
-  # crew send: the lead hands out tasks, each in a fresh context.
+  # crew send: the lead hands out tasks, each in a fresh context; crew merge:
+  # it merges the bookkeeping PRs itself.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
-    allow+=(AskUserQuestion "Bash(crew send:*)") ;;
+    allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)") ;;
   builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
-  reviewer) allow+=("Bash(gh pr merge:*)") ;;
+  reviewer) allow+=("Bash(gh pr merge:*)" "Bash(crew record:*)") ;;
   planner) ;;
   *) echo "settings.sh: unknown role: $role" >&2; exit 1 ;;
 esac

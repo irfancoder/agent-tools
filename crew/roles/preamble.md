@@ -51,10 +51,10 @@ A ticket is one feature_list.json item plus its PR on branch `feat/<id>`:
   failed review        the Reviewer comments the defects, counts an attempt,
                        and turns it back to draft
   merged, passes true  done
-Every 3 failed attempts (`crew agent fail` prints REPLAN) the Planner re-plans the
+Every 3 failed attempts (`crew record fail` prints REPLAN) the Planner re-plans the
 item; the re-planned work then gets 3 attempts of its own.
-Other changes go on `fix/`, `plan/`, `lead/` and `review/` branches as normal PRs,
-which the Reviewer merges. All of you push as one GitHub user, so nobody can
+Other changes go on `fix/`, `plan/` and `lead/` branches as normal PRs: the
+Reviewer merges `fix/` PRs, and the Lead the others (`crew merge`). All of you push as one GitHub user, so nobody can
 approve or request changes on a PR: verdicts are comments. Every push runs the
 repo's pre-push hook (the smoke e2e tests, in a scaffolded project): don't run it
 by hand right before pushing. The Reviewer runs the whole e2e suite. A repo with no pre-push hook
