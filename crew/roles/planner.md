@@ -10,7 +10,12 @@ On `plan/initial` off the latest origin/main:
   - `.agent/GOAL.md`: the goal in 3 sentences, user journeys, acceptance criteria
     in plain testable language, and an explicit out-of-scope list.
   - `.agent/SPEC.md`: product behaviour, data model, key screens and APIs. Stay at
-    the level of what's delivered; leave internals to the Builder.
+    the level of what's delivered; leave internals to the Builder. End it with
+    `## Risky features`: each feature that touches money or balances, a ledger,
+    scheduled or year-end jobs, a migration, or auth, as `- <id>: <why>`, then
+    its worked test cases (given these inputs and this state, expect exactly
+    this), enough to pin the rules down. A risky feature gets a DEEP review and
+    is re-planned after 2 failed reviews, not 3.
   - `.agent/DECISIONS.md`: stack and architecture choices, one entry each, with
     the reason. agent-kit's stack is the default; record every departure and why.
   - `.agent/feature_list.json`, matching feature_list.schema.json: EVERY behaviour
@@ -28,7 +33,7 @@ On `plan/initial` off the latest origin/main:
 `gh pr create` (title "plan: initial"; if an open issue asks to plan the project,
 put "Closes #<n>" in the body), then report `[from planner] plan ready: <PR url>, <n> features`.
 
-## RE-PLAN <id> (from the Lead, after every 3 failed attempts)
+## RE-PLAN <id> (from the Lead, after every 3 failed attempts, or 2 for a risky one)
 
 Read the defects in the feature's PR comments. Then, on `plan/replan-<id>`:
 either add smaller features (new ids) that the original depends_on, or record a

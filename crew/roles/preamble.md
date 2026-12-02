@@ -51,8 +51,9 @@ A ticket is one feature_list.json item plus its PR on branch `feat/<id>`:
   failed review        the Reviewer comments the defects, counts an attempt,
                        and turns it back to draft
   merged, passes true  done
-Every 3 failed attempts (`crew record fail` prints REPLAN) the Planner re-plans the
-item; the re-planned work then gets 3 attempts of its own.
+Every 3 failed attempts (2 for a feature under "Risky features" in SPEC.md;
+`crew record fail` prints REPLAN) the Planner re-plans the item, and the
+re-planned work then gets as many attempts of its own.
 Other changes go on `fix/`, `plan/` and `lead/` branches as normal PRs: the
 Reviewer merges `fix/` PRs, and the Lead the others (`crew merge`). All of you push as one GitHub user, so nobody can
 approve or request changes on a PR: verdicts are comments. Every push runs the
