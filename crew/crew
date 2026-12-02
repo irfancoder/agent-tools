@@ -148,7 +148,8 @@ states_main() {
   if [ ${#f[@]} -eq 0 ]; then echo '{}'; else git -C "$repo" show "${f[@]/#/origin/$default:}" | to_states "${f[@]}"; fi
 }
 # with_state <list JSON> <states JSON>: the list, each item with its passes and attempts.
-with_state() { jq --argjson st "$2" --argjson none "$no_state" 'map(. + $none + ($st[.id] // {}))' <<<"$1"; }
+# Both go in on stdin, not as arguments: Linux caps one argument at 128 KiB.
+with_state() { printf '%s\n%s\n' "$1" "$2" | jq -n --argjson none "$no_state" 'input as $l | input as $st | $l | map(. + $none + ($st[.id] // {}))'; }
 # How the repo got agent-kit's layout, for the agents' prompts: an adopted repo
 # has agent-kit's rules appended to its own AGENTS.md.
 layout() {
@@ -520,9 +521,11 @@ check_features() {
   new="$(read_at "$src" "$features")" || true
   if [ -n "$new" ]; then
     old="$(read_at "$base" "$features" || echo '[]')"
-    errors+="${errors:+$'\n'}$(jq -rn --argjson new "$new" --argjson old "$old" --arg role "$role" '
+    # The lists go in on stdin: an argument over 128 KiB fails on Linux (E2BIG).
+    errors+="${errors:+$'\n'}$(printf '%s\n%s\n' "$new" "$old" | jq -rn --arg role "$role" '
       def plan: [.description, .steps, .category, .kind] ;
-      ($old | map({key: .id, value: .}) | from_entries) as $o
+      input as $new | input as $old
+      | ($old | map({key: .id, value: .}) | from_entries) as $o
       | ($new | map(.id)) as $ids
       | ($o | keys[] | select(. as $k | $ids | index($k) | not) | "\(.): items are never deleted"),
         ($new[] | . as $n | $o[$n.id] as $p
