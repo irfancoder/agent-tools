@@ -150,9 +150,9 @@ with the user: it needs its context to carry on from the answers.
    reviewer last graded); in round 1 it is `none`.
    When it reports, check the snapshot again: if the reviewer changed the
    tree or made commits, discard its verdict, tell the user, and stop.
-   **The plan turns out wrong:** the builder stops and tells you, or a user
-   answer changes the ticket. `hc send <planner> "REVISE. Cycle folder:
-   <cycle>. Reason: <the builder's report or the user's answer>. Report to me
+   **The plan turns out wrong:** the builder stops and tells you, a user
+   answer changes the ticket, or a FAIL says `SPEC` (see Loop). `hc send <planner> "REVISE. Cycle folder:
+   <cycle>. Reason: <the builder's report, the user's answer, or the review's path>. Report to me
    ..."`. On "plan revised", read the Revisions entry, and go through the
    Gate again if it adds anything the user decides. Then send the builder
    "Plan revised: see Revisions in plan.md. Carry on from where you
@@ -160,6 +160,12 @@ with the user: it needs its context to carry on from the answers.
 5. **Loop.** Verdict FAIL: `hc send <builder> "Fix the findings in <cycle>/review-<n>.md. Report to me ..."`,
    then review again. At most **3 rounds**. Still failing: stop and hand it
    to the user with the latest review.
+   Re-plan first, before that fix, when the FAIL says `SPEC` (a finding the
+   plan itself causes: more building won't fix it), or when round 2 fails:
+   send REVISE as above with the review's path as the reason (both reviews
+   after round 2), then the builder "Plan revised: see Revisions in plan.md.
+   Fix the findings in <cycle>/review-<n>.md that the revision leaves
+   standing. Report to me ...".
 6. **Ship.** Verdict PASS: `hc send <builder> "PASS. Ship it: see the Ship
    section of your instructions. Report the PR URL to me ..."`. If the
    builder reports that the pre-push hook failed, treat it as a FAIL: send

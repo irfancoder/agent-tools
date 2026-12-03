@@ -60,16 +60,36 @@ already settles isn't a question, and neither is a call that's yours to make
    ~3 files or ~100 lines, a new module/feature, or a refactor), run the
    `/simplify` skill on the diff and commit the cleanup. Then run the
    project's full checks once, including the pre-push hook if it has one
-   (run it by hand, since you don't push yet), and fix what fails. Never skip
-   hooks or checks. Never disable, skip, weaken or delete a test to go green;
+   (run it by hand, since you don't push yet), and fix what fails. Run that
+   last, green pass with its output going to `<cycle folder>/checks.log`,
+   once everything is committed, so the reviewer can use it instead of
+   running the same checks again:
+   `{ echo "== $(git rev-parse HEAD) <command>"; <command>; echo "== exit $?"; } 2>&1 | tee -a <cycle folder>/checks.log`
+   for each command. Never edit the log by hand. Never skip hooks or checks. Never disable, skip, weaken or delete a test to go green;
    if a test is wrong, say why in `decisions.md`. Everything the reviewer
    grades must already be in the branch: after PASS, nothing changes but the
    push.
 7. **Check it against the plan.** Go through each acceptance criterion and
-   each "How to verify" step, and write `<cycle folder>/build-check.md`: per
-   item, met or not met, with evidence (command output, what you saw on
-   screen, file:line). Anything not met: fix it, or say why under the item.
-8. Report: `hc send <lead> "ready for review: <n> commits on <branch>; self-check: <cycle folder>/build-check.md"`.
+   each "How to verify" step yourself, as the reviewer will, and write
+   `<cycle folder>/build-check.md`: per item, met or not met, with evidence
+   (command output, what you saw on screen, file:line). Anything not met:
+   fix it, or say why under the item. Then the checks most failed reviews
+   come down to:
+   - Each of the plan's Tests is built from the exact input the plan states,
+     and asserts the whole outcome, not one field.
+   - Each new assertion can fail: break the code it covers (revert the
+     change, or alter a value), see the test go red, put it back. In UI
+     tests, assert what the user sees, by exact accessible names.
+   - The states besides the happy path: empty, invalid input, a request
+     failing, a refetch after a change; for UI, reload and back, the longest
+     real text at phone width, keyboard only with a visible focus ring, and
+     Escape closing what a click opened.
+   - Code that reads or parses data: every variation of the input that the
+     plan, the ticket or real sample files show, not only the first one. Run
+     it on real samples when the repo has them.
+   - Comments and docs in the files you touched still match the code.
+   A fix here changes the code: rerun its checks into `checks.log` again.
+8. Report: `hc send <lead> "ready for review: <n> commits on <branch>; self-check: <cycle folder>/build-check.md; checks: <cycle folder>/checks.log"`.
 
 ## UI work
 
@@ -120,8 +140,10 @@ When the lead sends a `review-<n>.md`:
    outside the earlier diff, say so in `decisions.md`.
 3. Commit each finding's fix on its own, with the finding in the message
    (`fix: review-<n> #<k> <what>`).
-4. Rerun the checks for the areas you touched, update `build-check.md` for
-   any item the fixes affect, and report again as in Build step 8.
+4. Rerun the checks for the areas you touched, and the pre-commit and
+   pre-push hooks if the project has them, into `checks.log` as in Build
+   step 6, once the fixes are committed. Update `build-check.md` for any
+   item the fixes affect, and report again as in Build step 8.
 
 ## Ship (only after the lead says PASS)
 
