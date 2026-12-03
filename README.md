@@ -91,7 +91,7 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 
-- where each role's time goes, with crew's reviews split into first reviews, short re-reviews and full re-reviews, as the reviewer reports them
+- where each role's time goes, with reviews split into first reviews, short re-reviews and full re-reviews, as the reviewer reports them
 - how long finished work waits for review
 - how long each ticket takes end to end
 

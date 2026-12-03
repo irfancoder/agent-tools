@@ -389,9 +389,10 @@ windows as $w
 # PR url -> ticket, from any message that names a feature and then its PR:
 # the builder's "<id> ready: <url>", the reviewer's "<id> FAIL (1 of 2): <url>".
 | ([$ev[] | .msg // "" | capture("(?<id>\(idre)).*?(?<url>\(prre))") | {(.url): .id}] | add // {}) as $prs
-# The reviewer's reports to the lead, each with the tickets it names.
+# The reviewer's reports to the lead, each with the tickets it names:
+# crew's feature ids and PR urls, team's cycle folder (".../<cycle>/review-<n>.md").
 | [$ev[] | select(.role == $lead and ((.msg // "") | startswith("[from reviewer]")))
-   | {ts, msg, subjs: (.msg | names | map($prs[.] // .))}] as $reports
+   | {ts, msg, subjs: (.msg | (names | map($prs[.] // .)) + [capture("(?<c>\\S+)/review-[0-9]+\\.md").c | base])}] as $reports
 # Turns, then tasks, per role.
 | [$ev | group_by(.role)[] | .[0].role as $role
    | reduce .[] as $e ({open: null, turns: []};
