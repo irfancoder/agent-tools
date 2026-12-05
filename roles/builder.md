@@ -34,8 +34,7 @@ Never push or open a PR before `PASS`.
    break the code it covers, watch it go red, restore it. Cover empty,
    invalid, error and edge states, not only the happy path. Code that parses
    data: every input variation the plan, ticket or real samples show.
-5. **Final checks.** Run `/simplify` only if the diff is over ~300 lines of
-   code, and commit its cleanup. Once everything is committed, run every
+5. **Final checks.** Once everything is committed, run every
    project check and hook (the pre-push hook by hand) through
    `team run-check <cycle> -- <command>`, which logs each run to
    `checks.jsonl` for the lead and reviewer. Fix what fails, commit, rerun.
@@ -57,6 +56,5 @@ Never push or open a PR before `PASS`.
 1. `git push -u origin <branch>`. If the pre-push hook fails, stop and report
    it: a fix now would be unreviewed code.
 2. `gh pr create` against the default branch: what and why, how it was
-   verified, the decisions from `decisions.md`, whether `/simplify` ran and
-   what you didn't apply, and anything not verified.
+   verified, the decisions from `decisions.md`, and anything not verified.
 3. Report `PR: <url>`.
