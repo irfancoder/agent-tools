@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# team: four Claude Code agents for the current repo, as hc terminals in the
+# team: three Claude Code agents for the current repo, as hc terminals in the
 # Herdr app named team-<repo>-<role>, one team per repo, with you as the one
 # who hands out the work:
 #   the lead's tab: the lead, full screen. Paste a ticket there, or chat a goal.
-#   the helpers' tab: planner | builder | reviewer, on standby, the lead's children.
+#     It scopes the ticket with you and writes the plan itself.
+#   the helpers' tab: builder | reviewer, on standby, the lead's children.
 # Run it from a terminal in the Herdr app, on the machine that has the repo.
-# `hc kill team-<repo>-lead` (or closing the lead) ends all four.
+# `hc kill team-<repo>-lead` (or closing the lead) ends all three.
+# What a cycle does that a script can check is a subcommand here (init, state,
+# pre-review, verdict, ...), so the prompts keep only the judgment calls.
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
 # AGENT_TEAM_ROLES.)
 ui_name=team ui_accent="51 45 39 33"
+# shellcheck disable=SC2034 # lib.sh reads model_keys
+model_roles="lead builder reviewer" model_keys="lead builder reviewer reviewer-fast"
 usage() {
-  ui_help "four Claude Codes in the Herdr app · you lead, they build" <<'USAGE'
+  ui_help "three Claude Codes in the Herdr app · you lead, they build" <<'USAGE'
 # Usage
   team start [--mode branch|worktree] [--model <role>=<model>]...
                                         open the team on the current repo, from a terminal in the app;
@@ -18,10 +23,23 @@ usage() {
   team times                            how long each role took, from this repo's timings
   team usage [--since <time>] [--until <time>]
                                         tokens and API-equivalent cost by role, from the agents' transcripts
-  team clear <terminal> [fast|deep]     (the lead) clear a helper's context before its next task;
-                                        with a tier, the reviewer starts again on that tier's model
   team version                          the installed version (also -v, --version)
   team help                             this help (also -h, --help)
+
+# The agents' commands
+  team resume                           (lead) open cycles, checked against git and the reviews
+  team init <ID> [--slug <s>] [--ui]    (lead) cycle folder, ticket.md from stdin, state.md, the branch
+  team state [set <step> [<key>=<value>]...]
+                                        (lead) show or update the current cycle's state.md
+  team lint-plan [<plan.md>]            (lead) required sections, criteria checked by, tests covering them
+  team send <role> <message>            (lead) hc send, with the report-back line added
+  team clear <role> [fast|deep]         (lead) a helper in a fresh context; a tier picks its model
+  team pre-review [<cycle>]             (lead) clean tree, green checks on HEAD; the round's tier and scope
+  team review-verify [<cycle>]          (lead) the reviewer left the tree as it found it
+  team run-check <cycle> -- <command>   (builder) run a check and log it to checks.jsonl
+  team verdict <cycle> --pass|--fail --scope full|re-review [--spec]
+                                        (reviewer) check review-<n>.md and report it to the lead
+  team design check|mark-built <path>   a .design/ design: approved to build, or mark it built
 
 # Modes
   branch     (default) each ticket gets a branch in the repo's own checkout,
@@ -36,6 +54,21 @@ USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The team")"
   ui_roles
   printf '\n  %s\n\n' "$(ui_dim "Any git repo with a GitHub remote; no scaffold needed.")"
+}
+
+# --- starting the team ----------------------------------------------------
+
+# team_settings <role>: its Claude Code settings. Every role may run team's own
+# commands. The reviewer is kept off the commands that change the tree; the
+# lead's review-verify still checks the tree after it.
+team_settings() {
+  local deny='[]'
+  if [ "$1" = reviewer ]; then
+    deny="$(printf '%s\n' commit reset stash checkout switch restore clean add rm mv push pull fetch \
+      rebase merge cherry-pick revert am apply tag \
+      | jq -Rnc '[inputs | "Bash(git \(.):*)"] + ["Bash(gh pr create:*)", "Bash(gh pr merge:*)"]')"
+  fi
+  agent_settings | jq -c --argjson deny "$deny" '.permissions.allow += ["Bash(team:*)"] | .permissions.deny = $deny'
 }
 
 start_team() {
@@ -75,60 +108,608 @@ start_team() {
     home="$(herdr-wt dir "$repo")"
     require_trust "$home" "$(dirname "$home")"
   fi
-  mkdir -p "$home/.agent-cycles"
-  models_save "$home/.agent-cycles/models" # for team clear's review tiers
+  local cycles="$home/.agent-cycles"
+  mkdir -p "$cycles"
+  models_save "$cycles/models" # for team clear's review tiers
+  # What team init needs to make a ticket's branch and work folder.
+  jq -n --arg mode "$mode" --arg repo "$repo" --arg default "$default" --arg prefix "$prefix" \
+    '{$mode, $repo, $default, $prefix}' > "$cycles/team.json"
 
   ui_banner "$(basename "$repo") · $mode mode · default branch $default"
   # In this terminal's space in the app (a space of its own if it has none):
   # the lead in one tab, the helpers side by side in another, in the order
-  # they're started. One Claude Code per role; read-only roles can't use the
-  # edit tools, and only the lead can ask the user (the helpers send it their
+  # they're started. One Claude Code per role; the reviewer can't use the
+  # edit tools, and only the lead can ask the user (the builder sends it its
   # questions). The helpers are the lead's children: `hc wait --children`
   # waits on them, and they end with it.
   local space lead; space="$(my_space)"
   [ -n "$space" ] || space="$(hc_id sp "team:$repo")"
   # The timing hooks (team time, on each message and each turn's end) write
   # to ~/.local/state/agent-tools/<repo>/, outside the repo: see team times.
-  local settings timings
-  timings="$(timings_file "$main")"
-  settings="$(agent_settings | jq -c '.permissions.allow += ["Bash(team clear:*)"]')" # the lead clears its helpers
+  local timings; timings="$(timings_file "$main")"
   # spawn <role> <tab: lead or helpers> <parent option> [extra claude args...]:
-  # start it, wait until it's ready, and print its address.
+  # start it, wait until it's ready, and print its address. TEAM_CYCLES and
+  # TEAM_PREFIX let its team commands find the cycles and the other roles.
   spawn() {
     local role="$1" tab="$2" parent="$3" addr m; shift 3
     m="${models[$role]}"; [ "$role" != reviewer ] || m="$(review_model fast)" # most rounds are fast: see team clear
     addr="$(hc_spawn "$t$role" "$home" "$space" "$repo:$tab" "$parent" --label "team=$slug" --label "role=$role" -- \
-      env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "$m" --settings "$settings" \
+      env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" "TEAM_CYCLES=$cycles" "TEAM_PREFIX=$t" \
+        claude --permission-mode auto --model "$m" --settings "$(team_settings "$role")" \
         --append-system-prompt-file "$roles/$role.md" "$@")"
     ui_ready "$role" "$t$role" "$m" >&2 || die "the $role didn't start; see the $tab tab in the app"
     echo "$addr"
   }
   lead="$(spawn lead lead --no-parent)"
-  spawn planner helpers "--parent=$lead" --disallowedTools Edit NotebookEdit AskUserQuestion >/dev/null
   spawn builder helpers "--parent=$lead" --disallowedTools AskUserQuestion >/dev/null
   spawn reviewer helpers "--parent=$lead" --disallowedTools Edit NotebookEdit AskUserQuestion >/dev/null
 
-  hc send "${t}lead" "Mode: $mode. Repo: $repo. Default branch: $default. Branch prefix: $prefix. Cycle folders go in: $home/.agent-cycles/. Your helpers' terminals: ${t}planner, ${t}builder, ${t}reviewer, all on standby in the helpers' tab. Wait for the user: a ticket pasted here, or a goal to agree in chat." >/dev/null
+  hc send "${t}lead" "Mode: $mode. Repo: $repo. Default branch: $default. Cycle folders go in: $cycles/. Your helpers: builder and reviewer (terminals ${t}builder, ${t}reviewer), on standby in the helpers' tab. UI addon: $roles/ui-addon.md. Run team resume, then wait for the user: a ticket pasted here, a goal to agree in chat, or a .design/ path." >/dev/null
   local standby="STANDBY. Mode: $mode. Your lead is $lead (terminal '${t}lead'); report to it with hc send $lead. Read your instructions, reply with the one line 'ready', and wait. Don't read the repo or start work until the lead sends you a task."
-  for role in planner builder reviewer; do hc send "$t$role" "$standby" >/dev/null; done
+  for role in builder reviewer; do hc send "$t$role" "$standby" >/dev/null; done
 
   ui_done "The team is up." "In the lead's tab, paste a ticket or chat a goal with the $(ui_role lead)."
   ui_hint "hc kill ${t}lead ends the team."
 }
 
-# team_clear <terminal> [fast|deep]: a helper in a fresh context; for a review
-# round, on its tier's model (the team's, saved at team start beside the
-# cycle folders in its folder).
+# terminal_of <role|terminal>: a role's terminal in this team (team start sets
+# TEAM_PREFIX for its agents); anything else is already a terminal.
+terminal_of() {
+  case "$1" in
+    lead|builder|reviewer)
+      [ -n "${TEAM_PREFIX:-}" ] || die "TEAM_PREFIX isn't set: name the terminal, not the role"
+      echo "$TEAM_PREFIX$1" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+# team_clear <role|terminal> [fast|deep]: a helper in a fresh context; for a
+# review round, on its tier's model (the team's, saved at team start beside
+# the cycle folders in its folder).
 team_clear() {
-  local t="${1:?usage: team clear <terminal> [fast|deep]}" m=""
+  local t m=""; t="$(terminal_of "${1:?usage: team clear <role|terminal> [fast|deep]}")"
   case "${2:-}" in
     "") ;;
     fast|deep)
       models_from "$(hc get "$t" --json | jq -r .cwd)/.agent-cycles/models"
       m="$(review_model "$2")" ;;
-    *) die "usage: team clear <terminal> [fast|deep]" ;;
+    *) die "usage: team clear <role|terminal> [fast|deep]" ;;
   esac
   hc_fresh "$t" "$m" || die "$t didn't start again${m:+ on $m}; see the helpers' tab in the app"
+}
+
+# team send <role|terminal> <message>: hc send. From the lead, the message ends
+# with where to report, since the helpers' context is cleared between tasks.
+team_send() {
+  local t msg; t="$(terminal_of "${1:?usage: team send <role|terminal> <message>}")"; shift
+  msg="${*:?usage: team send <role|terminal> <message>}"
+  if [ "${AGENT_TOOLS_ROLE:-}" = lead ] && [ -n "${HC_TERMINAL_ID:-}" ]; then
+    msg+=$'\n\n'"Report to me with hc send $HC_TERMINAL_ID when done or stuck."
+  fi
+  hc send "$t" "$msg"
+}
+
+# --- cycles and state.md --------------------------------------------------
+# A cycle is a folder per ticket in the cycles folder (TEAM_CYCLES, which team
+# start sets; else ./.agent-cycles). Its state.md is the lead's place in it,
+# one "key: value" line each, written only through state_set.
+
+cycles_dir() { echo "${TEAM_CYCLES:-$PWD/.agent-cycles}"; }
+team_config() { jq -r --arg k "$1" '.[$k] // empty' "$(cycles_dir)/team.json" 2>/dev/null || true; }
+# cycle_path [<cycle>]: a cycle folder from its path or ID; without one, the
+# cycle team init last started.
+cycle_path() {
+  local c="${1:-}"
+  if [ -z "$c" ]; then
+    [ -f "$(cycles_dir)/current" ] || die "no current cycle: name one, or start one with team init"
+    c="$(<"$(cycles_dir)/current")"
+  fi
+  if [ -f "$c/state.md" ]; then (cd "$c" && pwd)
+  elif [ -f "$(cycles_dir)/$c/state.md" ]; then echo "$(cycles_dir)/$c"
+  else die "no cycle folder with a state.md: $c"; fi
+}
+state_get() { sed -n "s/^$2: //p" "$1/state.md" | head -n 1; }
+# state_set <cycle> <key>=<value>...: those lines replaced (or added), and
+# updated stamped, in one rename so a reader never sees half a file.
+state_set() {
+  local f="$1/state.md" tmp kv; shift
+  tmp="$(mktemp "$f.XXXXXX")"
+  if [ -f "$f" ]; then cp "$f" "$tmp"; fi
+  for kv in "$@" "updated=$(date -u +%Y-%m-%dT%H:%MZ)"; do
+    if [[ "$kv" != ?*=* ]]; then rm -f "$tmp"; die "state is <key>=<value>, got: $kv"; fi
+    awk -v k="${kv%%=*}" -v v="${kv#*=}" '
+      index($0, k ": ") == 1 { if (!done) print k ": " v; done = 1; next } { print }
+      END { if (!done) print k ": " v }' "$tmp" > "$tmp.n"
+    mv "$tmp.n" "$tmp"
+  done
+  mv "$tmp" "$f"
+}
+steps="plan gate build review fix ship closed"
+# waiting_for <step>: who a step waits on, unless the lead says otherwise.
+waiting_for() {
+  case "$1" in
+    plan) echo lead ;; gate) echo user ;; build|fix|ship) echo builder ;;
+    review) echo reviewer ;; *) echo nothing ;;
+  esac
+}
+
+# team state [set <step> [<key>=<value>...]] [--cycle <c>]
+team_state() {
+  local c="" sub="${1:-show}" step="" a w; local -a args=()
+  [ $# -eq 0 ] || shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --cycle) c="${2:?--cycle needs a cycle}"; shift 2 ;;
+      *=*) args+=("$1"); shift ;;
+      *) [ -z "$step" ] || die "one step at a time: $step, then $1?"; step="$1"; shift ;;
+    esac
+  done
+  c="$(cycle_path "$c")"
+  case "$sub" in
+    show) cat "$c/state.md" ;;
+    set)
+      [ -n "$step" ] || die "usage: team state set <step> [<key>=<value>]... (steps: $steps)"
+      [[ " $steps " == *" $step "* ]] || die "no step $step (steps: $steps)"
+      w="waiting_on=$(waiting_for "$step")"
+      for a in "${args[@]}"; do if [[ "$a" == waiting_on=* ]]; then w=""; fi; done
+      state_set "$c" "step=$step" ${w:+"$w"} "${args[@]}"
+      cat "$c/state.md" ;;
+    *) die "usage: team state [set <step> [<key>=<value>]...] [--cycle <c>]" ;;
+  esac
+}
+
+# team init <ID> [--slug <slug>] [--ui]: the cycle folder, ticket.md from stdin,
+# state.md, and the ticket's branch: in the repo's checkout (branch mode,
+# which must be clean) or in a new worktree (worktree mode). On a cycle that
+# exists already, it keeps its ticket and branch and prints its state.
+team_init() {
+  local id="" slug="" ui=no
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --slug) slug="${2:?--slug needs a slug}"; shift 2 ;;
+      --ui) ui=yes; shift ;;
+      -*) die "unknown option: $1" ;;
+      *) [ -z "$id" ] || die "one ID: $id or $1?"; id="$1"; shift ;;
+    esac
+  done
+  [[ "$id" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]] \
+    || die "usage: team init <ID> [--slug <slug>] [--ui] < ticket.txt (an ID like MYB-2471, GH-34, GOAL-csv-export)"
+  local cycles c; cycles="$(cycles_dir)"; c="$cycles/$id"
+  mkdir -p "$c"
+  if [ ! -t 0 ]; then
+    local ticket; ticket="$(cat)"
+    if [ -n "$ticket" ]; then printf '%s\n' "$ticket" > "$c/ticket.md"; fi
+  fi
+  [ -s "$c/ticket.md" ] || die "no ticket: pipe its text in (team init $id <<'EOF' ... EOF)"
+  echo "$id" > "$cycles/current"
+  if [ -f "$c/state.md" ] && [ "$(state_get "$c" work)" != - ]; then
+    echo "$c exists; carrying on:"; cat "$c/state.md"; return
+  fi
+
+  local mode repo default prefix branch work base
+  mode="$(team_config mode)" repo="$(team_config repo)" default="$(team_config default)" prefix="$(team_config prefix)"
+  [ -n "$repo" ] || repo="$(this_repo)"
+  mode="${mode:-branch}" default="${default:-$(default_branch "$repo")}" prefix="${prefix:-$(id -un)}"
+  slug="$(printf %s "$slug" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  branch="$prefix/$(printf %s "$id" | tr '[:upper:]' '[:lower:]')${slug:+-$slug}"
+  if [ "$mode" = worktree ]; then
+    work="$(git -C "$repo" worktree list --porcelain \
+      | awk -v b="refs/heads/$branch" '/^worktree /{ w = substr($0, 10) } $0 == "branch " b { print w }')"
+    if [ -z "$work" ]; then work="$(herdr-wt "$repo" "$branch" | tail -n 1)"; fi
+  else
+    work="$repo"
+    [ -z "$(git -C "$work" status --porcelain)" ] || die "the checkout isn't clean ($work): commit or stash first, or use worktree mode"
+    git -C "$work" fetch --quiet origin
+    if git -C "$work" show-ref --verify --quiet "refs/heads/$branch"; then git -C "$work" switch --quiet "$branch"
+    else git -C "$work" switch --quiet --no-track -c "$branch" "origin/$default"; fi
+  fi
+  base="$(git -C "$work" merge-base HEAD "origin/$default")"
+  if [ ! -f "$c/state.md" ]; then
+    printf '%s\n' "id: $id" "step: plan" "round: 0" "ui: $ui" "mode: $mode" "branch: -" "work: -" "base: -" \
+      "tier: -" "snapshot: -" "waiting_on: lead" "updated: -" > "$c/state.md"
+  fi
+  state_set "$c" "ui=$ui" "mode=$mode" "branch=$branch" "work=$work" "base=$base"
+  echo "Cycle: $c"
+  echo "Branch: $branch"
+  echo "Work folder: $work"
+}
+
+# team resume: each cycle not closed, checked against the world: the work
+# folder's branch and HEAD, the reviews and open questions. The world wins:
+# the round follows the review files, and each mismatch is listed.
+team_resume() {
+  local cycles s c any=""
+  cycles="$(cycles_dir)"
+  for s in "$cycles"/*/state.md; do
+    [ -f "$s" ] || continue
+    c="$(dirname "$s")"
+    if [ "$(state_get "$c" step)" = closed ]; then continue; fi
+    any=1
+    local id step round work head="" reviews last="" verdict="" q; local -a notes=()
+    id="$(state_get "$c" id)" step="$(state_get "$c" step)" round="$(state_get "$c" round)" work="$(state_get "$c" work)"
+    reviews="$(review_count "$c")"
+    if [ "$reviews" -gt 0 ]; then
+      last="$c/review-$reviews.md"
+      verdict="$(sed -n 's/^Verdict: *//p' "$last" | head -n 1)"
+    fi
+    if [ "${round:-0}" -lt "$reviews" ]; then
+      notes+=("state said round $round, but review-$reviews.md exists: round set to $reviews")
+      state_set "$c" "round=$reviews"; round="$reviews"
+    fi
+    if [ -d "$work" ]; then
+      head="$(git -C "$work" rev-parse --short HEAD 2>/dev/null || true)"
+      if [ "$(git -C "$work" branch --show-current 2>/dev/null)" != "$(state_get "$c" branch)" ]; then
+        notes+=("the work folder isn't on $(state_get "$c" branch)")
+      fi
+      if [ -n "$(git -C "$work" status --porcelain 2>/dev/null)" ]; then notes+=("uncommitted changes in the work folder"); fi
+    elif [ "$work" != - ]; then notes+=("the work folder is gone: $work"); fi
+    if [ "$step" = review ] && [ -n "$verdict" ] && [ "$reviews" = "$round" ]; then
+      notes+=("review-$round.md is done ($verdict): run team review-verify, then $( [ "$verdict" = PASS ] && echo ship || echo fix )")
+    fi
+    for q in "$c"/questions-*.md; do
+      if [ -f "$q" ] && grep -q '^status: open' "$q"; then notes+=("open questions: $q (ask them again)"); fi
+    done
+    printf '%s  step %s, round %s, waiting on %s, HEAD %s\n' "$id" "$step" "$round" "$(state_get "$c" waiting_on)" "${head:--}"
+    if [ -n "$last" ]; then printf '  last review: %s (%s)\n' "$last" "${verdict:-no verdict}"; fi
+    if [ ${#notes[@]} -gt 0 ]; then printf '  ! %s\n' "${notes[@]}"; fi
+  done
+  [ -n "$any" ] || echo "No open cycles in $cycles."
+  if [ -n "${TEAM_PREFIX:-}" ] && in_app; then
+    local r st; for r in builder reviewer; do st="$(hc_status "$TEAM_PREFIX$r")"; echo "$r: ${st:-not running}"; done
+  fi
+}
+
+# --- the plan -------------------------------------------------------------
+
+# plan_items <file> <section>: the section's top-level list items, one per
+# line, their wrapped lines joined. section_body: its lines as they are.
+plan_items() {
+  awk -v s="$2" '
+    /^## / { if (cur != "") print cur; cur = ""; insec = (index(tolower(substr($0, 4)), s) == 1); next }
+    !insec { next }
+    /^([0-9]+[.)]|[-*]) / { if (cur != "") print cur; cur = $0; next }
+    /^[ \t]+[^ \t]/ { if (cur != "") cur = cur " " $0; next }
+    /^[ \t]*$/ { next }
+    { if (cur != "") print cur; cur = "" }
+    END { if (cur != "") print cur }' "$1"
+}
+section_body() { awk -v s="$2" '/^## / { insec = (index(tolower(substr($0, 4)), s) == 1); next } insec' "$1"; }
+has_section() { grep -qi "^## $2" "$1"; }
+# section_said <file> <section>: true if it says anything beyond "none".
+section_said() {
+  section_body "$1" "$2" | sed -E 's/^[[:space:]>*-]*//; s/[[:space:].]*$//' \
+    | grep -qviE '^(none|n/?a|nothing|empty|\(none\)|-|none yet)?$'
+}
+
+# team lint-plan [<plan.md>]: what the builder and the reviewer rely on, there.
+lint_plan() {
+  local p="${1:-}"
+  [ -n "$p" ] || p="$(cycle_path)/plan.md"
+  [ -f "$p" ] || die "no plan: $p"
+  local sec n=0 max=0 crit tests=0 steps verify item k cov needs; local -a errs=()
+  for sec in goal "acceptance criteria" changes tests "how to verify" risk decisions assumptions "out of scope" "needs the user"; do
+    has_section "$p" "$sec" || errs+=("missing section: ## ${sec^}")
+  done
+  crit="$(plan_items "$p" "acceptance criteria" | grep -E '^[0-9]+[.)] ' || true)"
+  [ -n "$crit" ] || errs+=("Acceptance criteria: no numbered criteria")
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    k="${item%%[.)]*}" n=$((n + 1))
+    if [ "$k" -gt "$max" ]; then max="$k"; fi
+    if [[ "$item" != *"(dropped"* ]] && ! grep -qi 'checked by:' <<<"$item"; then
+      errs+=("criterion $k has no '— checked by: <test or How to verify step>'")
+    fi
+  done <<<"$crit"
+  steps="$(plan_items "$p" changes | grep -cE '^[0-9]+[.)] ' || true)"
+  [ "$steps" -gt 0 ] || errs+=("Changes: no numbered steps (in order, one commit each)")
+  verify="$(plan_items "$p" "how to verify" | grep -cE '^([0-9]+[.)]|[-*]) ' || true)"
+  [ "$verify" -gt 0 ] || errs+=("How to verify: no steps")
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    tests=$((tests + 1))
+    cov="$(grep -oiE '(covers?|criteri(on|a)|AC)[: ]*#?[0-9]+([ ,&#]+(and )?#?[0-9]+)*' <<<"$item" | grep -oE '[0-9]+' || true)"
+    if [ -z "$cov" ]; then errs+=("a test names no criterion (add 'covers: <n>'): ${item:0:80}"); continue; fi
+    while read -r k; do
+      if [ "$k" -lt 1 ] || [ "$k" -gt "$max" ]; then errs+=("a test covers criterion $k, which doesn't exist: ${item:0:60}"); fi
+    done <<<"$cov"
+  done < <(plan_items "$p" tests)
+  [ "$tests" -gt 0 ] || errs+=("Tests: none listed")
+  if [ ${#errs[@]} -gt 0 ]; then printf 'FAIL: %s\n' "$p"; printf '  - %s\n' "${errs[@]}"; exit 1; fi
+  needs=0
+  if section_said "$p" "needs the user"; then
+    needs="$(section_body "$p" "needs the user" | grep -cE '^[[:space:]]*([-*]|[0-9]+[.)]) ' || true)"
+    [ "$needs" -gt 0 ] || needs=1
+  fi
+  printf 'ok: %s criteria, %s steps, %s tests, %s verify steps\n' "$n" "$steps" "$tests" "$verify"
+  printf 'risk: %s\n' "$(section_said "$p" risk && echo yes || echo none)"
+  printf 'needs the user: %s\n' "$needs"
+  printf 'unconfirmed UI choices: %s\n' "$(grep -qi 'unconfirmed' "$p" && echo yes || echo none)"
+}
+
+# --- checks ---------------------------------------------------------------
+
+# team run-check <cycle> -- <command...>: run a check in this folder, print
+# its output, and log {sha, cmd, exit, dirty, ts, tail} to checks.jsonl, the
+# record pre-review and the reviewer read instead of running it again.
+run_check() {
+  local c; c="$(cycle_path "${1:?usage: team run-check <cycle> -- <command>}")"; shift
+  if [ "${1:-}" = -- ]; then shift; fi
+  [ $# -gt 0 ] || die "usage: team run-check <cycle> -- <command>"
+  local sha dirty=false out rc cmd="$*"
+  sha="$(git rev-parse HEAD)"
+  [ -z "$(git status --porcelain)" ] || dirty=true
+  out="$(mktemp)"
+  set +e
+  if [ $# -eq 1 ]; then bash -c "$1" 2>&1 | tee "$out"; else "$@" 2>&1 | tee "$out"; fi
+  rc="${PIPESTATUS[0]}"
+  set -e
+  tail -n 40 "$out" | jq -Rs -c --arg sha "$sha" --arg cmd "$cmd" --argjson exit "$rc" --argjson dirty "$dirty" \
+    '{$sha, $cmd, $exit, $dirty, ts: (now | todate), tail: .}' >> "$c/checks.jsonl"
+  rm -f "$out"
+  local note=""; [ "$dirty" = false ] || note=", with uncommitted changes, so it won't count"
+  echo "team: logged '$cmd' (exit $rc) on ${sha:0:7}$note" >&2
+  return "$rc"
+}
+
+# --- review rounds --------------------------------------------------------
+
+review_count() { local n=0 f; for f in "$1"/review-[0-9]*.md; do if [ -f "$f" ]; then n=$((n + 1)); fi; done; echo "$n"; }
+# What diff stats leave out: lockfiles and generated files.
+generated=(':(exclude,glob)**/*.lock' ':(exclude,glob)**/package-lock.json' ':(exclude,glob)**/pnpm-lock.yaml'
+  ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/dist/**' ':(exclude,glob)**/*.min.*')
+# numstat <work> <from> <to>: "added<TAB>deleted<TAB>file" for code, binaries as 0.
+numstat() {
+  git -C "$1" diff --numstat "$2" "$3" -- . "${generated[@]}" \
+    | awk -F'\t' '{ a = ($1 == "-") ? 0 : $1; d = ($2 == "-") ? 0 : $2; print a "\t" d "\t" $3 }'
+}
+loc_of() { awk -F'\t' '{ n += $1 + $2 } END { print n + 0 }'; }
+# sensitive_globs <work>: .team.json's sensitive_paths in the work folder, else these.
+sensitive_globs() {
+  jq -r '.sensitive_paths[]?' "$1/.team.json" 2>/dev/null | grep . \
+    || printf '%s\n' '**/auth/**' '**/permissions/**' '**/billing/**' '**/migrations/**' '**/schema.*'
+}
+# sensitive <work>: the files on stdin that match a sensitive glob (** any
+# folders, * within one).
+sensitive() {
+  local -a globs; mapfile -t globs < <(sensitive_globs "$1")
+  jq -Rr '[$ARGS.positional[]
+      | gsub("(?<c>[.+?^${}()|\\[\\]\\\\])"; "\\\(.c)") | gsub("\\*\\*/"; "\u0001") | gsub("\\*\\*"; "\u0002")
+      | gsub("\\*"; "[^/]*") | gsub("\u0001"; "(.*/)?") | gsub("\u0002"; ".*") | "^" + . + "$"] as $res
+    | select(. as $f | any($res[]; . as $re | $f | test($re)))' --args "${globs[@]}"
+}
+# lines_json: stdin's non-empty lines as a JSON array.
+lines_json() { jq -Rnc '[inputs | select(. != "")]'; }
+
+# team pre-review [<cycle>]: run by the lead when the builder reports ready,
+# before the reviewer is woken. A dirty tree or checks not green on HEAD go
+# back to the builder (exit 1). Otherwise it picks the round's tier (fast or
+# deep) and scope (full or re-review), saves pre-review-<n>.json for the
+# reviewer, and records the snapshot review-verify checks against.
+pre_review() {
+  local c work base head n status; local -a fails=()
+  c="$(cycle_path "${1:-}")"
+  work="$(state_get "$c" work)" base="$(state_get "$c" base)"
+  [ -d "$work" ] || die "no work folder: $work (team init sets it)"
+  head="$(git -C "$work" rev-parse HEAD)"
+  status="$(git -C "$work" status --porcelain)"
+  [ -z "$status" ] || fails+=("uncommitted changes in work folder:"$'\n'"$status")
+  local verified='[]' runs bad
+  if [ ! -s "$c/checks.jsonl" ]; then
+    fails+=("no checks.jsonl: run the project's checks with team run-check $c -- <command>")
+  else
+    # The latest clean run of each command on this HEAD.
+    runs="$(jq -sc --arg h "$head" '[.[] | select(.sha == $h and (.dirty | not))] | group_by(.cmd) | map(last)' "$c/checks.jsonl")"
+    if [ "$(jq length <<<"$runs")" -eq 0 ]; then
+      fails+=("no checks logged on HEAD ${head:0:7} with a clean tree: rerun them with team run-check after the last commit")
+    fi
+    bad="$(jq -r '.[] | select(.exit != 0) | "check failed (exit \(.exit)): \(.cmd)\n\(.tail | split("\n") | .[-15:] | join("\n"))"' <<<"$runs")"
+    [ -z "$bad" ] || fails+=("$bad")
+    verified="$(jq -c 'map(select(.exit == 0) | .cmd)' <<<"$runs")"
+  fi
+  if [ ${#fails[@]} -gt 0 ]; then printf 'FAIL: %s\n' "${fails[@]}"; exit 1; fi
+
+  n=$(( $(review_count "$c") + 1 ))
+  local prev="" prior_tier="" rebased=false
+  if [ "$n" -gt 1 ]; then
+    prev="$(jq -r .head "$c/pre-review-$((n - 1)).json" 2>/dev/null || true)"
+    prior_tier="$(jq -r .tier "$c/pre-review-$((n - 1)).json" 2>/dev/null || state_get "$c" tier)"
+  fi
+  local files loc hot; local -a why=()
+  files="$(numstat "$work" "$base" "$head")"
+  loc="$(loc_of <<<"$files")"
+  # Tier: deep on any of these.
+  if [ -f "$c/plan.md" ] && section_said "$c/plan.md" risk; then why+=("plan.md has a Risk section"); fi
+  if [ "$prior_tier" = deep ]; then why+=("an earlier round was deep"); fi
+  if [ "$loc" -gt 300 ]; then why+=("$loc changed lines (over 300)"); fi
+  hot="$(cut -f3 <<<"$files" | grep . | sensitive "$work" | head -n 5 | paste -sd, - || true)"
+  if [ -n "$hot" ]; then why+=("touches ${hot//,/, }"); fi
+  local tier=fast; [ ${#why[@]} -eq 0 ] || tier=deep
+
+  # Scope: round 1 is full; a later round re-reviews the delta since the last
+  # round's commit, unless the delta is big, on new ground, or can't be lined up.
+  local scope=full delta_loc="$loc" range="" r1="$c/round-1-files.txt" delta outside newhot; local -a scope_why=()
+  if [ "$n" -eq 1 ]; then
+    cut -f3 <<<"$files" > "$r1"
+  elif [ -z "$prev" ] || ! git -C "$work" cat-file -e "$prev^{commit}" 2>/dev/null; then
+    scope_why+=("the last round's commit is missing")
+  else
+    scope=re-review
+    [ -f "$r1" ] || : > "$r1"
+    if ! git -C "$work" merge-base --is-ancestor "$prev" "$head"; then
+      rebased=true range="$c/range-diff-$n.txt"
+      git -C "$work" range-diff "$base..$prev" "$base..$head" > "$range" 2>&1 || true
+      # A commit only on one side shows as "-:  -------".
+      if grep -qE -- '-: +-+ ' "$range"; then scope_why+=("rebased, and range-diff can't line up every commit"); fi
+    fi
+    delta="$(numstat "$work" "$prev" "$head")"
+    delta_loc="$(loc_of <<<"$delta")"
+    if [ "$delta_loc" -gt 300 ]; then scope_why+=("the delta is $delta_loc lines (over 300)"); fi
+    outside="$(awk -F'\t' -v r1="$r1" 'FILENAME == r1 { seen[$0] = 1; next } !($3 in seen) { n += $1 } END { print n + 0 }' "$r1" - <<<"$delta")"
+    if [ "$outside" -gt 100 ]; then scope_why+=("the delta adds $outside lines outside round 1's files"); fi
+    newhot="$(cut -f3 <<<"$delta" | grep . | grep -vxFf "$r1" | sensitive "$work" | head -n 5 | paste -sd, - || true)"
+    if [ -n "$newhot" ]; then scope_why+=("the delta touches new sensitive paths: ${newhot//,/, }"); fi
+    [ ${#scope_why[@]} -eq 0 ] || scope=full
+  fi
+
+  # UI: impeccable's detector on .team.json's detect_url routes, if it can run.
+  local ui detect="" tool="$HOME/.claude/skills/impeccable/scripts/impeccable" urls u
+  ui="$(state_get "$c" ui)"
+  if [ "$ui" = yes ]; then
+    urls="$(jq -r '.detect_url // empty | if type == "array" then .[] else . end' "$work/.team.json" 2>/dev/null || true)"
+    if [ ! -x "$tool" ]; then detect="skipped: impeccable isn't installed"
+    elif [ -z "$urls" ]; then detect="skipped: no detect_url in .team.json"
+    else
+      detect="$c/detect-$n.txt"; : > "$detect"
+      while read -r u; do { echo "== $u"; "$tool" detect "$u" 2>&1 || true; } >> "$detect"; done <<<"$urls"
+    fi
+  fi
+
+  local out="$c/pre-review-$n.json"
+  jq -n --argjson round "$n" --arg tier "$tier" --arg scope "$scope" --arg base "$base" --arg previous "${prev:-none}" \
+    --arg head "$head" --argjson loc_changed "$delta_loc" --argjson loc_total "$loc" --argjson checks "$verified" \
+    --argjson rebased "$rebased" --arg range "$range" --arg work "$work" --arg branch "$(state_get "$c" branch)" \
+    --arg ui "${ui:-no}" --arg detect "$detect" \
+    --argjson tier_why "$(printf '%s\n' "${why[@]}" | lines_json)" \
+    --argjson scope_why "$(printf '%s\n' "${scope_why[@]}" | lines_json)" \
+    '{status: "ready", $round, $tier, $tier_why, $scope, $scope_why, $base, $previous, $head,
+      $loc_changed, $loc_total, checks_verified: $checks, $rebased}
+      + (if $range != "" then {range_diff: $range} else {} end)
+      + {$work, $branch, ui: ($ui == "yes")} + (if $detect != "" then {$detect} else {} end)' > "$out"
+  state_set "$c" "round=$n" "tier=$tier" "snapshot=$head"
+  cat "$out"
+  echo "saved: $out" >&2
+}
+
+# team review-verify [<cycle>]: the work folder as pre-review left it, and
+# the round's review written; otherwise exit 1.
+review_verify() {
+  local c n snap work head status
+  c="$(cycle_path "${1:-}")"
+  n="$(state_get "$c" round)" work="$(state_get "$c" work)"
+  snap="$(jq -r .head "$c/pre-review-$n.json" 2>/dev/null || state_get "$c" snapshot)"
+  head="$(git -C "$work" rev-parse HEAD)" status="$(git -C "$work" status --porcelain)"
+  if [ "$head" != "$snap" ] || [ -n "$status" ]; then
+    echo "FAIL: the reviewer changed the work folder: discard review-$n.md and tell the user"
+    [ "$head" = "$snap" ] || echo "  HEAD moved: ${snap:0:7} -> ${head:0:7}"
+    [ -z "$status" ] || printf '  uncommitted:\n%s\n' "$status"
+    exit 1
+  fi
+  [ -f "$c/review-$n.md" ] || { echo "FAIL: no review-$n.md"; exit 1; }
+  echo "ok: tree unchanged at ${head:0:7}; review-$n.md says $(sed -n 's/^Verdict: *//p' "$c/review-$n.md" | head -n 1)"
+}
+
+# team verdict <cycle> --pass|--fail --scope full|re-review [--spec]: check
+# review-<n>.md says what the verdict claims, stamp its header, and send the
+# lead the one report line that team times counts reviews by.
+verdict() {
+  local c="" v="" scope="" spec="" s
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pass) v=PASS; shift ;;
+      --fail) v=FAIL; shift ;;
+      --spec) spec=1; shift ;;
+      --scope) scope="${2:?--scope needs full or re-review}"; shift 2 ;;
+      -*) die "unknown option: $1" ;;
+      *) c="$1"; shift ;;
+    esac
+  done
+  [ -n "$v" ] && [[ "$scope" =~ ^(full|re-review)$ ]] || die "usage: team verdict <cycle> --pass|--fail --scope full|re-review [--spec]"
+  c="$(cycle_path "$c")"
+  local n f mustfix notmet tier prev label; local -a errs=()
+  n="$(state_get "$c" round)"; f="$c/review-$n.md"
+  [ -f "$f" ] || die "write $f first"
+  for s in "acceptance criteria" findings "not verified"; do has_section "$f" "$s" || errs+=("missing section: ## ${s^}"); done
+  mustfix="$(section_body "$f" findings | grep -c '\[must-fix\]' || true)"
+  notmet="$(section_body "$f" "acceptance criteria" | grep -ciE '(^|[^a-z])not met([^a-z]|$)' || true)"
+  if [ "$v" = PASS ]; then
+    [ "$mustfix" -eq 0 ] || errs+=("a PASS with $mustfix [must-fix] finding(s)")
+    [ "$notmet" -eq 0 ] || errs+=("a PASS with $notmet criteria not met")
+    [ -z "$spec" ] || errs+=("--spec is for a FAIL")
+  else
+    [ "$mustfix" -gt 0 ] || [ "$notmet" -gt 0 ] || errs+=("a FAIL needs a [must-fix] finding or a criterion not met")
+    if [ -n "$spec" ] && ! section_body "$f" findings | grep -q '\[must-fix\] (spec)'; then
+      errs+=("--spec needs a '[must-fix] (spec)' finding")
+    fi
+  fi
+  if [ ${#errs[@]} -gt 0 ]; then printf 'FAIL: %s\n' "$f"; printf '  - %s\n' "${errs[@]}"; exit 1; fi
+  tier="$(jq -r '.tier | ascii_upcase' "$c/pre-review-$n.json" 2>/dev/null || state_get "$c" tier)"
+  prev="$(jq -r .previous "$c/pre-review-$n.json" 2>/dev/null || true)"
+  if [ "$scope" = full ]; then label="full review"; else label=re-review; fi
+  local tmp; tmp="$(mktemp "$f.XXXXXX")"
+  {
+    echo "Verdict: $v"
+    echo "Tier: $tier"
+    if [ "$scope" = full ]; then echo "Scope: full"; else echo "Scope: re-review since ${prev:0:7}"; fi
+    echo
+    # The review as written, without a header of its own.
+    awk 'top && /^(Verdict|Tier|Scope):/ { next } top && /^[[:space:]]*$/ { next } { top = 0; print }' top=1 "$f"
+  } > "$tmp"
+  mv "$tmp" "$f"
+  local msg="[from reviewer] $v: $f${spec:+ SPEC} ($label)"
+  if [ -n "${TEAM_PREFIX:-}" ] && in_app; then
+    hc send "${TEAM_PREFIX}lead" "$msg" >/dev/null
+    echo "sent: $msg"
+  else echo "$msg"; fi
+}
+
+# --- designs (.design/, docs/design-format.md) ------------------------------
+
+# design_file <path>: a design's design.md, from its folder, its file, or a
+# path in the repo.
+design_file() {
+  local p="${1:?a design: its folder or design.md}" r
+  if [ -d "$p" ]; then p="$p/design.md"; fi
+  if [ ! -f "$p" ]; then
+    r="$(team_config repo)"
+    if [ -n "$r" ] && [ -f "$r/$1/design.md" ]; then p="$r/$1/design.md"; fi
+  fi
+  [ -f "$p" ] || die "no design.md at $1"
+  echo "$p"
+}
+# front <design.md> <key>: a frontmatter value.
+front() {
+  awk -v k="$2" 'NR == 1 && $0 == "---" { on = 1; next } on && $0 == "---" { exit }
+    on && index($0, k ":") == 1 { sub("^" k ":[ \t]*", ""); print; exit }' "$1"
+}
+
+# team design check|mark-built <path>
+team_design() {
+  local sub="${1:-}" f format status id ref index tmp
+  [ $# -eq 0 ] || shift
+  case "$sub" in check|mark-built) ;; *) die "usage: team design check|mark-built <path>" ;; esac
+  f="$(design_file "${1:-}")"
+  format="$(front "$f" format)" status="$(front "$f" status)" id="$(front "$f" id)"
+  [ "$format" = 1 ] || die "$f is format '${format:-none}', which team doesn't know: stop and tell the user"
+  if [ "$sub" = check ]; then
+    case "$status" in
+      approved) ;;
+      draft) die "$id is a draft: it isn't agreed yet" ;;
+      built) die "$id is built: it has shipped already" ;;
+      superseded) die "$id was replaced by $(front "$f" superseded_by)" ;;
+      *) die "$id has status '${status:-none}', not approved" ;;
+    esac
+    ref="$(front "$f" refs | tr -d '[]"' | cut -d, -f1 | sed 's/^ *//; s/ *$//')"
+    case "$ref" in "") ref="GOAL-$id" ;; "#"*) ref="GH-${ref#\#}" ;; esac
+    echo "ok: $id is approved"
+    echo "title: $(front "$f" title)"
+    echo "covers: $(front "$f" covers)"
+    echo "base: $(front "$f" base)"
+    echo "ticket ID: $ref"
+    echo "design: $f"
+    return
+  fi
+  tmp="$(mktemp "$f.XXXXXX")"
+  awk 'NR == 1 && $0 == "---" { on = 1; print; next } on && $0 == "---" { on = 0 }
+    on && /^status:/ { print "status: built"; next } { print }' "$f" > "$tmp"
+  mv "$tmp" "$f"
+  echo "marked built: $f"
+  index="$(dirname "$(dirname "$f")")/INDEX.md"
+  if [ -f "$index" ]; then
+    tmp="$(mktemp "$index.XXXXXX")"
+    awk -F'|' -v OFS='|' -v id="$id" '{ c = $2; gsub(/^ +| +$/, "", c) } c == id && NF > 3 { $3 = " built " } { print }' "$index" > "$tmp"
+    mv "$tmp" "$index"
+    echo "marked built: its row in $index"
+  fi
 }
 
 cmd="${1:-}"; shift || true
@@ -136,6 +717,16 @@ case "$cmd" in
   start) start_team "$@" ;;
   time) time_hook ;;
   clear) team_clear "$@" ;;
+  send) team_send "$@" ;;
+  resume) team_resume ;;
+  init) team_init "$@" ;;
+  state) team_state "$@" ;;
+  lint-plan) lint_plan "$@" ;;
+  run-check) run_check "$@" ;;
+  pre-review) pre_review "$@" ;;
+  review-verify) review_verify "$@" ;;
+  verdict) verdict "$@" ;;
+  design) team_design "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   usage) usage_team "$(main_checkout "$(this_repo)")" "$@" ;;
   version|-v|--version) echo "team $(ui_version)" ;;

@@ -5,7 +5,7 @@ Claude Code agent teams that run as terminals in the [Herdr](https://herdr.dev) 
 | Tool | Use it to | You talk to |
 |---|---|---|
 | **`reka`** | settle a UI design before anyone codes it | **ux**, one design agent |
-| **`team`** | take a ticket to an open pull request, on any repo | the **lead**; it directs a planner, builder and reviewer |
+| **`team`** | take a ticket to an open pull request, on any repo | the **lead**; it plans, and directs a builder and reviewer |
 | **`crew`** | build a whole goal hands-off, on an [agent-kit](https://github.com/irfancoder/agent-kit) repo | the **lead**, only to agree the goal and answer decisions |
 | **`herdr-wt`** | make a git worktree in Herdr's layout | nobody: the others use it |
 
@@ -62,15 +62,19 @@ ux never touches the app's code, and your checkout is left alone. Session files 
 cd my-app && team start
 ```
 
-The lead opens in its own tab, with the planner, builder and reviewer side by side in a second tab. Give the lead a ticket in one of three ways: paste it, describe what you want, or point it at an approved design in `.design/`.
+The lead opens in its own tab, with the builder and reviewer side by side in a second tab. Give the lead a ticket in one of three ways: paste it, describe what you want, or point it at an approved design in `.design/`.
 
-The lead asks one question at a time and shows you the ticket it will work from. It then takes the ticket to an open pull request. Only the lead talks to you, and the helpers' questions come through it.
+The lead asks one question at a time, shows you the ticket it will work from, and writes the plan itself. It then takes the ticket to an open pull request. Only the lead talks to you, and the builder's questions come through it.
 
 - **Any repo** with a GitHub remote. It runs the checks your `CLAUDE.md` or `AGENTS.md` names.
 - **`--mode branch`** (default): each ticket gets a branch in your checkout. The checkout must be clean, and it's busy until the ticket is done.
 - **`--mode worktree`**: each ticket gets its own worktree and Herdr space. Your checkout is left alone.
 - **Branches** are named `<your GitHub login>/<ticket>-<slug>`. Handoff files go in `.agent-cycles/`, which is never committed, and a new lead offers to resume.
-- **One team per repo.** `hc kill team-<repo>-lead` ends all four.
+- **One team per repo.** `hc kill team-<repo>-lead` ends all three.
+
+**What the agents run.** Everything a script can check is a `team` command rather than a rule in a prompt: `team init` makes the branch, `team lint-plan` checks the plan, the builder logs its checks with `team run-check`, and `team pre-review` refuses a dirty tree or red checks before the reviewer is woken. It also picks the review's tier (fast or deep) and scope (full or re-review). `team verdict` won't let a review pass with a must-fix in it. `team help` lists them all. UI rules live in `roles/ui-addon.md`, which the agents read only on UI tickets.
+
+**`.team.json`** (optional, in the repo): `sensitive_paths`, globs that make a review deep (default: `**/auth/**`, `**/permissions/**`, `**/billing/**`, `**/migrations/**`, `**/schema.*`), and `detect_url`, the dev-server routes impeccable's detector checks on UI tickets.
 
 ## crew: a self-driving team
 
@@ -87,7 +91,7 @@ A question only you can answer comes to the lead's terminal and also arrives as 
 
 ## Models and timings
 
-**Models.** Leads, planners and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a FAST review and Opus for a DEEP one (auth, money, migrations, large changes) and the final pass; a reviewer that finds a FAST review is DEEP hands it back. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
+**Models.** Leads, planners and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a FAST review and Opus for a DEEP one (auth, money, migrations, large changes) and the final pass. In `team`, `team pre-review` picks the tier; in `crew`, a reviewer that finds a FAST review is DEEP hands it back. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 
