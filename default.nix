@@ -3,7 +3,7 @@
 # imports this file) and macOS (this repo's flake: #agent-tools, or just #team).
 # Homebrew builds team from the same build.sh (irfancoder/homebrew-tools). They
 # only run from a terminal in the Herdr app.
-#   team   a lead plus planner, builder and reviewer; you paste a ticket into
+#   team   a lead (it plans) plus builder and reviewer; you paste a ticket into
 #          the lead (human in the loop). Roles in ./roles.
 #   crew   a self-driving lead, planner, builder and reviewer on an agent-kit
 #          project: you agree a goal with the lead and it runs to DONE or
