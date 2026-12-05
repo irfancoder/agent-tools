@@ -33,7 +33,9 @@ usage() {
                                         (lead) show or update the current cycle's state.md
   team lint-plan [<plan.md>]            (lead) required sections, criteria checked by, tests covering them
   team send <role> <message>            (lead) hc send, with the report-back line added
-  team clear <role> [fast|deep]         (lead) a helper in a fresh context; a tier picks its model
+  team clear <role> [<slice>] [fast|deep]
+                                        (lead) a helper in a fresh context, on that prompt slice
+                                        (builder: new|fix; reviewer: full|delta); a tier picks its model
   team pre-review [<cycle>]             (lead) clean tree, green checks on HEAD; the round's tier and scope
   team review-verify [<cycle>]          (lead) the reviewer left the tree as it found it
   team run-check <cycle> -- <command>   (builder) run a check and log it to checks.jsonl
@@ -132,10 +134,11 @@ start_team() {
   spawn() {
     local role="$1" tab="$2" parent="$3" addr m; shift 3
     m="${models[$role]}"; [ "$role" != reviewer ] || m="$(review_model fast)" # most rounds are fast: see team clear
+    local -A first=([lead]=lead [builder]=build-new [reviewer]=review-full)
     addr="$(hc_spawn "$t$role" "$home" "$space" "$repo:$tab" "$parent" --label "team=$slug" --label "role=$role" -- \
       env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" "TEAM_CYCLES=$cycles" "TEAM_PREFIX=$t" \
         claude --permission-mode auto --model "$m" --settings "$(team_settings "$role")" \
-        --append-system-prompt-file "$roles/$role.md" "$@")"
+        --append-system-prompt-file "$(compose_prompt "$cycles" "${first[$role]}" no)" "$@")"
     ui_ready "$role" "$t$role" "$m" >&2 || die "the $role didn't start; see the $tab tab in the app"
     echo "$addr"
   }
@@ -160,19 +163,44 @@ terminal_of() {
   else echo "$1"; fi
 }
 
-# team_clear <role|terminal> [fast|deep]: a helper in a fresh context; for a
-# review round, on its tier's model (the team's, saved at team start beside
-# the cycle folders in its folder).
+# compose_prompt <cycles> <slice> <ui yes|no>: the shared preamble, then the
+# slice (roles/<slice>.md), then the UI addon on a UI ticket, as one file in
+# the cycles folder; prints its path. Its name is its content's recipe, so the
+# same path means the same prompt.
+compose_prompt() {
+  local roles="${AGENT_TEAM_ROLES:?}" f="$1/prompts/$2.md"
+  if [ "$3" = yes ]; then f="$1/prompts/$2+ui.md"; fi
+  [ -f "$roles/$2.md" ] || die "no prompt slice $2"
+  mkdir -p "$1/prompts"
+  cat "$roles/preamble.md" "$roles/$2.md" > "$f"
+  if [ "$3" = yes ]; then cat "$roles/ui-addon.md" >> "$f"; fi
+  echo "$f"
+}
+
+# team_clear <role|terminal> [<slice>] [fast|deep]: a helper in a fresh
+# context. A slice (builder: new|fix; reviewer: full|delta, re-review for
+# delta) swaps its prompt for that task's, with the UI addon if the current
+# cycle is a UI one; a tier picks a review's model (the team's, saved at team
+# start beside the cycle folders). Unchanged prompt and model: just /clear.
 team_clear() {
-  local t m=""; t="$(terminal_of "${1:?usage: team clear <role|terminal> [fast|deep]}")"
-  case "${2:-}" in
-    "") ;;
-    fast|deep)
-      models_from "$(hc get "$t" --json | jq -r .cwd)/.agent-cycles/models"
-      m="$(review_model "$2")" ;;
-    *) die "usage: team clear <role|terminal> [fast|deep]" ;;
-  esac
-  hc_fresh "$t" "$m" || die "$t didn't start again${m:+ on $m}; see the helpers' tab in the app"
+  local usage="usage: team clear <role|terminal> [new|fix|full|delta] [fast|deep]"
+  local t cycles m="" p="" slice="" arg ui=no; t="$(terminal_of "${1:?$usage}")"; shift
+  cycles="$(hc get "$t" --json | jq -r .cwd)/.agent-cycles"
+  for arg in "$@"; do
+    case "$arg" in
+      fast|deep) models_from "$cycles/models"; m="$(review_model "$arg")" ;;
+      new|fix) slice="build-$arg" ;;
+      full) slice=review-full ;;
+      delta|re-review) slice=review-delta ;;
+      *) die "$usage" ;;
+    esac
+  done
+  if [ -n "$slice" ]; then
+    local st; st="$cycles/$(cat "$cycles/current" 2>/dev/null)/state.md"
+    if [ -f "$st" ] && [ "$(field "$st" ui)" = yes ]; then ui=yes; fi
+    p="$(compose_prompt "$cycles" "$slice" "$ui")"
+  fi
+  hc_fresh "$t" "$m" "$p" || die "$t didn't start again${m:+ on $m}; see the helpers' tab in the app"
 }
 
 # team send <role|terminal> <message>: hc send. From the lead, the message ends

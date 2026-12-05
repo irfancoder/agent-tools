@@ -167,16 +167,20 @@ hc_clear() {
   env -u HC_TERMINAL_ID "$hc_bin" send "$1" /clear >/dev/null
   hc wait "$1" --timeout 60 >/dev/null 2>&1 || true
 }
-# hc_fresh <terminal> [<model>]: an agent in a fresh context, on that model.
-# The same model: hc_clear. Another: it restarts in place (name, folder,
-# labels, parent) with --model swapped in its command line. Never /model,
-# which also saves the model as the user's default for every new session.
+# hc_fresh <terminal> [<model>] [<prompt file>]: an agent in a fresh context,
+# on that model and with that --append-system-prompt-file. Both as they are:
+# hc_clear. Otherwise it restarts in place (name, folder, labels, parent) with
+# them swapped in its command line. Never /model, which also saves the model
+# as the user's default for every new session.
 hc_fresh() {
-  local info now cwd name; local -a argv=() opts=()
+  local info same cwd name; local -a argv=() opts=()
   info="$(hc get "$1" --json)" || return 1
-  now="$(jq -r '.argv | index("--model") as $i | if $i then .[$i + 1] else "" end' <<<"$info")"
-  if [ -z "${2:-}" ] || [ "$now" = "$2" ]; then hc_clear "$1"; return; fi
-  mapfile -t argv < <(jq -r --arg m "$2" '.argv | index("--model") as $i | if $i then .[$i + 1] = $m else . + ["--model", $m] end | .[]' <<<"$info")
+  # shellcheck disable=SC2016 # a jq program
+  local swap='def set($f; $v): if $v == "" then . else (index($f) as $i | if $i then .[$i + 1] = $v else . + [$f, $v] end) end;
+    def swapped: .argv | set("--model"; $m) | set("--append-system-prompt-file"; $p);'
+  same="$(jq --arg m "${2:-}" --arg p "${3:-}" "$swap swapped == .argv" <<<"$info")"
+  if [ "$same" = true ]; then hc_clear "$1"; return; fi
+  mapfile -t argv < <(jq -r --arg m "${2:-}" --arg p "${3:-}" "$swap swapped[]" <<<"$info")
   mapfile -t opts < <(jq -r '(.labels | to_entries[] | select(.key | IN("herdr.seen", "where") | not) | "--label", "\(.key)=\(.value)"),
     (if .parent then "--parent=\(.parent)" else "--no-parent" end)' <<<"$info")
   name="$(jq -r '.name // empty' <<<"$info")" cwd="$(jq -r .cwd <<<"$info")"

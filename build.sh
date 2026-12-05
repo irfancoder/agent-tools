@@ -4,7 +4,7 @@
 # script with lib.sh in front of it, in <out>/bin, and its data in
 # <out>/share/agent-tools:
 #   herdr-wt   (no data)
-#   team       roles/          the role prompts
+#   team       roles/          the prompt slices; team composes each with the preamble
 #   crew       crew-roles/     each role's prompt: the preamble, then the role
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
 #   reka       reka-roles/     ux's prompt
