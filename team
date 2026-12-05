@@ -573,18 +573,29 @@ pre_review() {
   else
     scope=re-review
     [ -f "$r1" ] || : > "$r1"
+    local from="$prev"
     if ! git -C "$work" merge-base --is-ancestor "$prev" "$head"; then
-      rebased=true range="$c/range-diff-$n.txt"
-      git -C "$work" range-diff "$base..$prev" "$base..$head" > "$range" 2>&1 || true
-      # A commit only on one side shows as "-:  -------".
-      if grep -qE -- '-: +-+ ' "$range"; then scope_why+=("rebased, and range-diff can't line up every commit"); fi
+      # Rebased: line the reviewed commits up with the new ones, each from
+      # where it left the default branch. A reviewed commit with no match
+      # ("<" against "-:") means it can't tell what changed; a new commit on
+      # the right alone is the fix. The delta is how the branch's diff
+      # changed, not the default branch's changes in between.
+      local def pbase nbase; def="origin/$(team_config default)"
+      pbase="$(git -C "$work" merge-base "$def" "$prev" 2>/dev/null || echo "$base")"
+      nbase="$(git -C "$work" merge-base "$def" "$head" 2>/dev/null || echo "$base")"
+      rebased=true range="$c/range-diff-$n.txt" from="$nbase"
+      git -C "$work" range-diff "$pbase..$prev" "$nbase..$head" > "$range" 2>&1 || true
+      if grep -qE -- '^ *[0-9]+: +[0-9a-f]+ < +-: ' "$range"; then scope_why+=("rebased, and range-diff can't match every reviewed commit"); fi
+      delta="$(numstat "$work" "$nbase" "$head")"
+      delta_loc="$(diff <(git -C "$work" diff "$pbase" "$prev") <(git -C "$work" diff "$nbase" "$head") | grep -cE '^[<>] [-+]' || true)"
+    else
+      delta="$(numstat "$work" "$prev" "$head")"
+      delta_loc="$(loc_of <<<"$delta")"
     fi
-    delta="$(numstat "$work" "$prev" "$head")"
-    delta_loc="$(loc_of <<<"$delta")"
     if [ "$delta_loc" -gt 300 ]; then scope_why+=("the delta is $delta_loc lines (over 300)"); fi
     outside="$(awk -F'\t' -v r1="$r1" 'FILENAME == r1 { seen[$0] = 1; next } !($3 in seen) { n += $1 } END { print n + 0 }' "$r1" - <<<"$delta")"
     if [ "$outside" -gt 100 ]; then scope_why+=("the delta adds $outside lines outside round 1's files"); fi
-    newhot="$(sensitive "$work" "$prev" "$head" | { grep -vxFf "$r1" || true; } | join5)"
+    newhot="$(sensitive "$work" "$from" "$head" | { grep -vxFf "$r1" || true; } | join5)"
     if [ -n "$newhot" ]; then scope_why+=("the delta touches new sensitive paths: $newhot"); fi
     [ ${#scope_why[@]} -eq 0 ] || scope=full
   fi
