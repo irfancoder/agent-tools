@@ -36,14 +36,13 @@ ui_banner() { # ui_banner <tagline>
 }
 
 # The roles, each with its own mark and colour: the one you talk to (◆),
-# the ones that plan (●), make (▲) and judge (■).
+# the ones that make (▲) and judge (■); a crew's slots (builder-2) take their role's.
 ui_role() { # ui_role <role> [width]: its mark and name, coloured, padded to width
   local sgr text
   case "$1" in
     lead|ux) sgr='1;35' text="◆ $1" ;;
-    planner) sgr='1;34' text="● $1" ;;
-    builder) sgr='1;32' text="▲ $1" ;;
-    reviewer) sgr='1;33' text="■ $1" ;;
+    builder*) sgr='1;32' text="▲ $1" ;;
+    reviewer*) sgr='1;33' text="■ $1" ;;
     *) sgr=0 text="$1" ;;
   esac
   ui_c "$sgr" "$(printf "%-${2:-0}s" "$text")"
@@ -237,14 +236,13 @@ ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1" 12) $(ui_dim "$3")" $!; } #
 # tokens and whose work the hooks, e2e and an Opus reviewer all check. Then
 # ~/.config/agent-tools/models ("<role> <model>" lines) for this machine, then
 # --model <role>=<model> for one start. Aliases (opus, sonnet) follow new versions.
-# The reviewer runs Sonnet for a FAST review (reviewer-fast) and Opus for a
-# DEEP one and the final pass: the lead picks per review, and a FAST review
-# that turns out DEEP goes back to it.
+# The reviewer runs Sonnet for a fast review (reviewer-fast) and Opus for a
+# deep one and the final pass: team pre-review and crew's gate pick the tier.
 # A tool with other roles (reka) sets model_roles (their order on screen),
 # models and lead_role (the one you talk to) after this.
-model_roles="lead planner builder reviewer" lead_role=lead
+model_roles="lead builder reviewer" lead_role=lead
 model_keys="$model_roles reviewer-fast" # what a models file can set: the roles, and the reviewer's fast tier
-declare -A models=([lead]=opus [planner]=opus [builder]=sonnet [reviewer]=opus [reviewer-fast]=sonnet)
+declare -A models=([lead]=opus [builder]=sonnet [reviewer]=opus [reviewer-fast]=sonnet)
 models_set() { # models_set <role>=<model>...
   local kv
   for kv in "$@"; do
@@ -398,7 +396,8 @@ windows as $w
 | [$ev[] | select(.role == $lead and ((.msg // "") | startswith("[from reviewer]")))
    | {ts, msg, subjs: (.msg | (names | map($prs[.] // .)) + [capture("(?<c>\\S+)/review-[0-9]+\\.md").c | base])}] as $reports
 # Turns, then tasks, per role.
-| [$ev | group_by(.role)[] | .[0].role as $role
+# (A report crew noted for the lead, crew verdict's and crew report's, isn't a turn.)
+| [$ev | map(select(.event != "report")) | group_by(.role)[] | .[0].role as $role
    | reduce .[] as $e ({open: null, turns: []};
        (if .open then .turns += [.open + {to: $e.ts}] else . end)
        | .open = (if $e.event == "start" then {from: $e.ts, msg: $e.msg} else null end))

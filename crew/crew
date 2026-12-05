@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# crew: a self-driving Claude Code team (lead, planner, builder, reviewer) for
-# repos in agent-kit's layout (scaffolded, or brought in with crew adopt), as
-# hc terminals in the Herdr app: each crew gets a space
-# of its own there. Several crews can run at once, one per repo. Started from
-# a terminal in the app, on the machine that has the repo.
+# crew: a self-driving Claude Code team for repos in agent-kit's layout
+# (scaffolded, or brought in with crew adopt), as hc terminals in the Herdr
+# app: each crew gets a space of its own there. Three roles in slots: the lead
+# (lead), a pool of builders (builder-1, builder-2, ...) and of reviewers
+# (reviewer-1, ...). Their routine routing is `crew tick`, a script, not a
+# model: it runs the gate, dispatches each slot's next task with the prompt
+# slice for it, serialises merges, and wakes the lead only for what needs
+# judgment. Several crews can run at once, one per repo. Started from a
+# terminal in the app, on the machine that has the repo.
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
 # CREW_ROLES and CREW_SETTINGS.)
 ui_name=crew ui_accent="214 208 202 196"
@@ -20,10 +24,11 @@ usage() {
                              open its space in the Herdr app and agree the goal with the lead;
                              the first time, it asks for the crew's token and protects main
                              if GitHub allows (a private repo needs a paid plan)
+                             (--builders <n>, --reviewers <n>: the pools, default 2 and 1)
 
 # Run it
   crew status [<repo>]       one crew in detail, or every crew in one line each
-  crew stop <repo>           heartbeat, agents and dev servers off; nothing is deleted
+  crew stop <repo>           tick, agents and dev servers off; nothing is deleted
   crew resume <repo>         everything back on; the lead carries on from the files
   crew remove <repo>         delete a stopped crew: its databases, worktrees and ports
   crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
@@ -34,18 +39,22 @@ usage() {
   crew version               the installed version (also -v, --version)
   crew help                  this help (also -h, --help)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
-  crew unpause               lift a pause; heartbeats carry on
+  crew unpause               lift a pause; the ticks carry on
 
 # Used by the crew itself
-  crew agent <cmd> [args]    status|show|pass|unpass|fail|log: the .agent/ state, compactly
-  crew send <role> <task>    (the lead) a crewmate's next task, in a fresh context: /clear, then the task
-  crew merge <PR>            (the lead) merge a plan/, lead/ or review/ PR, once its .agent/ checks pass
-  crew gate <PR> [--deep]    (the lead) queue a ready PR's mechanical checks, which crew runs; the
-                             result comes back as a [from gate] report (again: prints it once it's in)
-  crew record fail|unpass <id> [<why>]
-                             (the reviewer) a failed review's attempt, or an unpass, on main through its own PR
+  crew agent <cmd> [args]    status|show|pass|unpass|fail|log: features and review state (crew-state)
+  crew send <slot> <slice> <task>
+                             a slot's next task in a fresh context, on that prompt slice
+                             (lead-kickoff|lead-runtime, build-new|build-fix, review-full|-delta|-final)
+  crew report <line>         a crewmate's report: crew tick routes on it, and wakes the lead if it must
+  crew ask <id>              a question file for the owner, ready to fill in
+  crew verdict <id> --pass|--fail --pr <n> --scope full|re-review [--spec]
+                             (a reviewer) record the review; a pass queues the serial merge
+  crew merge <PR>            (the lead) merge a plan/ or lead/ PR, once its .agent/ checks pass
+  crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
+  crew e2e [<args>]          the whole e2e suite, one run on this machine at a time
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
-  crew heartbeat <repo>      clear the lead and send HEARTBEAT, if it's due (the heartbeat terminal runs it)
+  crew tick <repo>           one pass of the crew's routing (its tick terminal runs it each minute)
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
   crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
@@ -72,8 +81,28 @@ USAGE
 
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/crew"
 features=.agent/feature_list.json
-roles=(lead planner builder reviewer)
-helpers=(clerk gate) # crew's own workers, each with a worktree (wt-<name>), ports and a database
+# The model roles (lib.sh's: lead, builder, reviewer); an agent runs in a slot
+# of one (lead, builder-1, reviewer-2).
+roles=(lead builder-1 builder-2 reviewer-1) # the slots: set_slots replaces it from the crew folder
+# crew's own workers, each with a worktree (wt-<name>), ports and a database:
+# the gate, the background e2e runs and the merge queue.
+helpers=(gate e2e merge)
+role_of() { echo "${1%-[0-9]*}"; } # role_of <slot>: builder-2 -> builder
+# set_slots [<builders> <reviewers>]: the slots, from these counts or the crew
+# folder's pools file (default 2 and 1). At most 6 agents, so they and the
+# helpers fit a crew's block of 100 ports (10 each, the last for the preview).
+set_slots() {
+  local b="${1:-}" r="${2:-}" i
+  if [ -z "$b" ] && [ -f "$home/pools" ]; then read -r b r < "$home/pools"; fi
+  b="${b:-2}" r="${r:-1}"
+  [[ "$b" =~ ^[1-9]$ && "$r" =~ ^[1-9]$ ]] && [ $((1 + b + r)) -le 6 ] \
+    || die "a crew has 1 to 5 builders and reviewers in all (got $b builders, $r reviewers)"
+  roles=(lead)
+  for ((i = 1; i <= b; i++)); do roles+=("builder-$i"); done
+  for ((i = 1; i <= r; i++)); do roles+=("reviewer-$i"); done
+  builders=("${roles[@]:1:b}") reviewers=("${roles[@]:1+b}")
+}
+builders=(builder-1 builder-2) reviewers=(reviewer-1)
 
 # --- repo facts -----------------------------------------------------------
 load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name, token, base port
@@ -105,17 +134,18 @@ load() { # load <repo>: sets repo, home, slug, lead, space, default, GitHub name
   # takes for $pwt: it's preview.on now.
   [ ! -f "$home/PREVIEW" ] || mv "$home/PREVIEW" "$home/preview.on"
   pwt="$home/preview" pweb=$((base + 90)) papi=$((base + 91)) phttps=$((8443 + (base - 4100) / 100))
+  set_slots
 }
 ghr() { GH_TOKEN="$(cat "$tokenfile")" gh "$@"; }
-# The crew's live terminals (its four agents and its heartbeat), as JSON.
+# The crew's live terminals (its agents and its tick), as JSON.
 terminals() { hc ls --label "crew=$slug" --json 2>/dev/null | jq -c '.terminals' || echo '[]'; }
 running() { hc_running "crew=$slug"; }
-log() { # to heartbeat.log, and on screen in the heartbeat pane
+log() { # to the crew's log (heartbeat.log, its name from before crew tick), and on screen in the tick pane
   local line; line="$(date -Is) $*"
   mkdir -p "$home"; echo "$line" >> "$home/heartbeat.log"
   [ -z "${log_echo:-}" ] || echo "$line"
 }
-fetch() { git -C "$home/wt-lead" fetch --quiet origin "$default" 2>/dev/null || true; }
+fetch() { git -C "$home/wt-lead" fetch --quiet origin "$default" 2>/dev/null || true; state_fetch; }
 main_file() { git -C "$repo" show "origin/$default:$1" 2>/dev/null; } # after a fetch
 main_status() { main_file .agent/STATUS | tr -d '[:space:]' || true; }
 # Whether origin's default branch has what crew needs from agent-kit's layout
@@ -136,19 +166,17 @@ state_ready() {
 }
 # A feature with no state file: not passed, no attempts.
 no_state='{"passes": false, "attempts": 0}'
-# Each feature's review state, as one object keyed by id: from the files in a
-# checkout (states_here), or on origin's default branch (states_main). One
-# cat or git show for all of them, not a process per file.
+# Each feature's review state, as one object keyed by id (states_main): one
+# git show for all of them, not a process per file.
 # to_states <path>...: the state files' JSON on stdin, in the order of the paths.
 to_states() { jq -n '[inputs] as $s | [$ARGS.positional, $s] | transpose | map({key: (.[0] | sub(".*/"; "") | sub("\\.json$"; "")), value: .[1]}) | from_entries' --args "$@"; }
-states_here() {
-  local -a f=(); shopt -s nullglob; f=(.agent/state/*.json); shopt -u nullglob
-  if [ ${#f[@]} -eq 0 ]; then echo '{}'; else cat "${f[@]}" | to_states "${f[@]}"; fi
-}
+# Review state is on crew-state (after state_fetch); before a crew's first
+# start made it, on main's .agent/state/.
 states_main() {
-  local -a f=()
-  mapfile -t f < <(git -C "$repo" ls-tree --name-only "origin/$default" .agent/state/ 2>/dev/null)
-  if [ ${#f[@]} -eq 0 ]; then echo '{}'; else git -C "$repo" show "${f[@]/#/origin/$default:}" | to_states "${f[@]}"; fi
+  local -a f=(); local ref="$state_ref" dir=state/
+  state_has || ref="origin/$default" dir=.agent/state/
+  mapfile -t f < <(git -C "$repo" ls-tree --name-only "$ref" "$dir" 2>/dev/null | grep '\.json$' || true)
+  if [ ${#f[@]} -eq 0 ]; then echo '{}'; else git -C "$repo" show "${f[@]/#/$ref:}" | to_states "${f[@]}"; fi
 }
 # with_state <list JSON> <states JSON>: the list, each item with its passes and attempts.
 # Both go in on stdin, not as arguments: Linux caps one argument at 128 KiB.
@@ -165,7 +193,7 @@ layout() {
 # agent-kit, the newest v0.x release (agent-kit --help, agent-kit adopt --help).
 agent_kit() { pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$@"; }
 crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
-port_of() { # port_of <role> web|api: the helpers (crew record's clerk, crew gate) come after the four roles
+port_of() { # port_of <slot> web|api: the helpers (gate, e2e, merge) come after the slots
   local -a all=("${roles[@]}" "${helpers[@]}"); local i
   for i in "${!all[@]}"; do [ "${all[i]}" = "$1" ] && break; done
   echo $((base + i * 10 + $([ "$2" = api ] && echo 1 || echo 0)))
@@ -173,7 +201,7 @@ port_of() { # port_of <role> web|api: the helpers (crew record's clerk, crew gat
 db_of() { echo "$(basename "$repo")_$1"; } # agent-kit's env.ts normalises it
 
 # Paused? One machine-wide file pauses every crew (they share one Claude plan):
-# "indefinite", or the UTC minute a model limit resets. The heartbeat, `crew
+# "indefinite", or the UTC minute a model limit resets. The tick, `crew
 # agent status` and `crew hook` (before every tool call) read it.
 paused() { # prints how long, or nothing
   local until; until="$(cat "$cfg/pause" 2>/dev/null || true)"
@@ -197,7 +225,7 @@ pause() { # pause [<ISO UTC>]
 unpause() {
   rm -f "$cfg/pause"
   pauses_log unpause
-  ui_ok "Every crew is unpaused; the next heartbeat wakes each lead."
+  ui_ok "Every crew is unpaused; each tick carries on within a minute."
 }
 
 # --- each worktree's .env, ports and database -----------------------------
@@ -227,7 +255,7 @@ ports_down() {
   kill_listeners "${ports[@]}"
 }
 end_terminal() { hc kill "$1" >/dev/null 2>&1 || true; hc rm "$1" >/dev/null 2>&1 || true; }
-# End the crew's terminals (agents and heartbeat) and remove them from hc.
+# End the crew's terminals (agents and tick) and remove them from hc.
 end_terminals() {
   local t
   for t in $(terminals | jq -r '.[].address'); do end_terminal "$t"; done
@@ -244,24 +272,42 @@ drop_worktree() { # drop_worktree <wt>
 }
 
 # --- start / resume -------------------------------------------------------
-# What each agent needs to know, rendered into its system prompt so it
-# survives /clear: literal paths, names and ports (dontAsk refuses commands it
-# can't check, such as ones built from $VARIABLES).
+# A slot's prompt is the shared preamble, the slice for its task (crew send
+# names it), the UI rules on a UI task, and what it needs to know, rendered in
+# so it survives a restart: literal paths, names and ports (dontAsk refuses
+# commands it can't check, such as ones built from $VARIABLES).
+# prompt_for <slot> <slice> <yes|no: UI>: writes it to the crew folder and
+# prints its path, which names what's in it.
 prompt_for() {
-  cat "$CREW_ROLES/$1.md"
-  cat <<FACTS
+  local pf="$home/prompts/$1-$2.md"
+  [ "$3" != yes ] || pf="$home/prompts/$1-$2+ui.md"
+  [ -f "$CREW_ROLES/$2.md" ] || die "no prompt slice $2"
+  mkdir -p "$home/prompts"
+  {
+    cat "$CREW_ROLES/preamble.md" "$CREW_ROLES/$2.md"
+    if [ "$3" = yes ]; then cat "$CREW_ROLES/ui-addon.md"; fi
+    cat <<FACTS
 
 ## This crew
 
-  your role         $1
+  your slot         $1 (a $(role_of "$1"))
   your worktree     $home/wt-$1 (your working directory)
   your ports        web $(port_of "$1" web), api $(port_of "$1" api) (also in your worktree's .env)
   crew folder       $home (KICKOFF: $home/KICKOFF)
   the repo          $repo, on GitHub as $ghname, default branch $default. Never touch it.
-  agent names       lead $slug-lead, planner $slug-planner, builder $slug-builder, reviewer $slug-reviewer
+  the slots         ${roles[*]} (terminals $slug-<slot>)
   crew              $slug (every crewmate's terminal has the hc label crew=$slug)
   layout            $crew_layout
 FACTS
+  } > "$pf"
+  echo "$pf"
+}
+# slice_ok <slot> <slice>: whether that slice is one for the slot's role.
+slice_ok() {
+  case "$(role_of "$1"):$2" in
+    lead:lead-kickoff|lead:lead-runtime|builder:build-new|builder:build-fix|reviewer:review-full|reviewer:review-delta|reviewer:review-final) ;;
+    *) return 1 ;;
+  esac
 }
 # Every agent gets the same environment, plus its own role. The token reaches
 # git through gh's credential helper; ssh remotes are rewritten to https so
@@ -269,12 +315,12 @@ FACTS
 # token's GitHub user, with GitHub's noreply address. hc run takes no
 # environment, so each agent starts from a launcher (mode 700) that sets it:
 # the token stays out of argv, where hc and the app would show it.
-# crew_env <role>: that environment, as export lines (also the clerk's, for
-# crew record's commits). The token's user is in identity, from the last start.
+# crew_env <slot>: that environment, as export lines (also the helpers', for
+# their pushes and crew-state's). The token's user is in identity, from the last start.
 crew_env() {
   local login uid k=0 kv
   read -r login uid < "$home/identity"
-  printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$1" CREW_DEFAULT "$default" \
+  printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$(role_of "$1")" CREW_SLOT "$1" CREW_DEFAULT "$default" \
     GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
   printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$1" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
   for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
@@ -295,10 +341,11 @@ write_launchers() {
       # The lead asks the owner for decisions, so it runs in auto mode; the
       # others in dontAsk (see crew/settings.sh).
       mode=dontAsk; [ "$r" = lead ] && mode=auto
-      # The model comes after it, on the command line (`--model <model>`), so
-      # hc_fresh can start it again on another one (the reviewer's per review).
-      printf 'cd %q && exec claude --permission-mode %q --settings %q --add-dir %q --append-system-prompt-file %q "$@"\n' \
-        "$home/wt-$r" "$mode" "$CREW_SETTINGS/$r.json" "$home" "$home/prompt-$r.md"
+      # The model and prompt come after it, on the command line (`--model <m>
+      # --append-system-prompt-file <f>`), so hc_fresh can start it again on
+      # another (a review's tier, a task's slice).
+      printf 'cd %q && exec claude --permission-mode %q --settings %q --add-dir %q "$@"\n' \
+        "$home/wt-$r" "$mode" "$CREW_SETTINGS/$(role_of "$r").json" "$home"
     )
   done
 }
@@ -307,13 +354,23 @@ open_crew() { # open_crew start|resume
   [ -z "$(git -C "$repo" status --porcelain)" ] || die "$repo has uncommitted changes; commit or stash them first"
   require_app
   ! running || die "a crew is already running on $repo (crew status $repo)"
-  ui_banner "$how · $(basename "$repo") · $ghname"
+  # The pools: a start's --builders and --reviewers, else what the crew had.
+  if [ -n "$want_slots" ] || [ "$how" = start ]; then
+    # shellcheck disable=SC2086 # two counts, or none
+    set_slots $want_slots; mkdir -p "$home"; echo "${#builders[@]} ${#reviewers[@]}" > "$home/pools"
+  fi
+  ui_banner "$how · $(basename "$repo") · $ghname · ${#builders[@]} builders, ${#reviewers[@]} reviewers"
   require_trust "$home" "$(dirname "$home")" # every agent gets it with --add-dir
   ensure_ready "crew $how $repo"
 
   git -C "$repo" fetch --quiet origin
   kit_ready || die "$ghname isn't in agent-kit's layout yet (no scripts/env.ts and .agent/ checks on $default). For an existing repo: crew adopt $repo, merge its PR, then crew start."
   state_ready || die "$ghname has an older agent-kit layout (passes and attempts in feature_list.json). Run crew upgrade $repo, merge its PR, then crew $how."
+  # A crew from before the slots: its builder's and reviewer's worktrees are
+  # the first slots' (the work in them included).
+  for r in builder reviewer; do
+    if [ -d "$home/wt-$r" ] && [ ! -d "$home/wt-$r-1" ]; then git -C "$repo" worktree move "$home/wt-$r" "$home/wt-$r-1"; fi
+  done
   # Each crewmate's worktree, on the latest main: a new one, or one an earlier
   # crew left idle (detached, nothing uncommitted). One on a branch, or with
   # changes, holds that crewmate's work, and stays as it is.
@@ -328,44 +385,49 @@ open_crew() { # open_crew start|resume
   done
   # A start is a new goal; a resume carries on with the agreed one.
   [ "$how" = resume ] || rm -f "$home/KICKOFF"
-  mkdir -p "$home/shots"
+  mkdir -p "$home/shots" "$home/inbox"
   local pids=() pid
   for r in "${roles[@]}"; do write_env "$r" & pids+=($!); done
   for pid in "${pids[@]}"; do wait "$pid" || die "scripts/env.ts failed in a worktree of $home"; done
   ui_ok "worktrees, .env files and ports from $base"
+  ( eval "$(crew_env state)"; state_init ) || die "couldn't set up the crew-state branch on $ghname"
+  ui_ok "review state and logs on the crew-state branch"
   crew_layout="$(layout)"
-  for r in "${roles[@]}"; do prompt_for "$r" > "$home/prompt-$r.md"; done
 
   # Models: the defaults and this machine's file; a resume keeps the ones
   # the crew started with; --model wins. Kept in the crew folder.
   models_resolve "$([ "$how" = start ] || echo "$home/models")"
   models_save "$home/models"
   write_launchers
-  # The crew's space has two tabs: heartbeat | lead, and planner | builder |
-  # reviewer. The heartbeat goes first: the app names a new space after its
-  # first terminal's folder (the crew folder, named after the repo), and it
-  # logs each beat in its pane. It runs `crew heartbeat` every 10 minutes
+  # The crew's space has two tabs: tick | lead, and the builders and reviewers.
+  # The tick goes first: the app names a new space after its first terminal's
+  # folder (the crew folder, named after the repo), and it logs what it does
+  # in its pane. It runs `crew tick` each minute (and at once on a report)
   # until STATUS on main is DONE or BLOCKED. None of these terminals is
   # anyone's child, so closing your terminal ends nothing.
-  hc_spawn "$slug-heartbeat" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=heartbeat -- \
-    crew heartbeat-loop "$repo" >/dev/null
-  ui_ok "heartbeat: a beat every 10 minutes, beside the lead"
+  hc_spawn "$slug-tick" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=tick -- \
+    crew tick-loop "$repo" >/dev/null
+  ui_ok "tick: the crew's routing, each minute and on each report, beside the lead"
   sleep 1 # so the app hears of it first (see ui_ready)
-  local m
+  local m slice ui
   for r in "${roles[@]}"; do
-    m="$(model_for "$r")"
+    m="$(model_for "$r")" ui=no
+    case "$r" in
+      lead) if [ -f "$home/KICKOFF" ]; then slice="lead-runtime"
+            else slice="lead-kickoff"; if main_file .agent/DESIGN.md >/dev/null; then ui=yes; fi; fi ;;
+      builder-*) slice="build-new" ;;
+      *) slice="review-full" ;;
+    esac
     hc_spawn "$slug-$r" "$home" "$space" "$([ "$r" = lead ] && echo lead || echo helpers)" --no-parent --label "crew=$slug" --label "role=$r" \
-      -- bash "$home/launch-$r" --model "$m" >/dev/null
+      -- bash "$home/launch-$r" --model "$m" --append-system-prompt-file "$(prompt_for "$r" "$slice" "$ui")" >/dev/null
     ui_ready "$r" "$slug-$r" "$m" || die "the $r didn't start; see the crew's space in the app"
   done
 
-  for r in planner builder reviewer; do
-    hc send "$slug-$r" "[from lead] STANDBY. Reply with the one line 'ready' and wait for a task from me." >/dev/null
+  for r in "${roles[@]:1}"; do
+    hc send "$slug-$r" "[from lead] STANDBY. Reply with the one line 'ready' and wait for a task." >/dev/null
   done
-  if [ "$how" = resume ] && [ -f "$home/KICKOFF" ]; then
-    hc send "$lead" "The crew was resumed after a stop. Do a HEARTBEAT pass now: carry on from the files, main and the open PRs." >/dev/null
-  else
-    hc send "$lead" "The crew just started and there is no goal yet: read the repo, then wait for the owner to agree the goal with you here (your section 1)." >/dev/null
+  if [ ! -f "$home/KICKOFF" ]; then
+    hc send "$lead" "The crew just started and there is no goal yet: read the repo, then wait for the owner to agree the goal with you here." >/dev/null
   fi
   if [ -f "$home/preview.on" ]; then preview_start; ui_ok "preview: $(preview_url)"; fi
   log "crew $how"
@@ -373,7 +435,7 @@ open_crew() { # open_crew start|resume
   if [ "$how" = start ]; then
     ui_hint "next: open the $(basename "$home") space in the Herdr app and agree the goal with the lead"
   else
-    ui_hint "the lead carries on from the files, main and the open PRs"
+    ui_hint "crew tick carries on from main, the open PRs and crew-state"
   fi
 }
 
@@ -484,9 +546,10 @@ new_project() {
 
 # --- who may change what in .agent/ ---------------------------------------
 # The schema is agent-kit's (`pnpm check:agent`, in the repo's pre-commit hook).
-# This checks only the roles: the Reviewer changes review state (.agent/state/),
-# the Planner adds items and changes their plan fields, the Lead changes STATUS,
-# and nobody deletes an item or rewords one that already exists. Against a ref,
+# This checks only the roles: the lead adds items, changes their plan fields
+# and STATUS; nobody deletes an item or rewords one that already exists, and
+# nobody changes .agent/state/ on a branch (review state lives on crew-state,
+# through crew verdict and crew agent). Against a ref,
 # it compares with where the branch left it (the merge base), so what main
 # gained since isn't taken for the branch's own change.
 check_features() {
@@ -519,8 +582,8 @@ check_features() {
     worktree) changed="$(git status --porcelain --untracked-files=all -- .agent/state | cut -c4-)" ;;
     *) changed="$(git diff --name-only "$base" "$src" -- .agent/state)" ;;
   esac
-  [ "$role" = reviewer ] || [ -z "$changed" ] \
-    || errors+="${errors:+$'\n'}.agent/state: only the reviewer changes review state (${changed//$'\n'/ })"
+  [ -z "$changed" ] \
+    || errors+="${errors:+$'\n'}.agent/state: review state lives on the crew-state branch now (crew verdict, crew agent); don't change it here (${changed//$'\n'/ })"
   new="$(read_at "$src" "$features")" || true
   if [ -n "$new" ]; then
     old="$(read_at "$base" "$features" || echo '[]')"
@@ -533,11 +596,11 @@ check_features() {
       | ($o | keys[] | select(. as $k | $ids | index($k) | not) | "\(.): items are never deleted"),
         ($new[] | . as $n | $o[$n.id] as $p
           | (if $p == null then
-               (if $role != "planner" then "\($n.id): only the planner adds items" else empty end)
+               (if $role != "lead" then "\($n.id): only the lead adds items" else empty end)
              else
                (if ($p | plan) != ($n | plan) then "\($n.id): items are never reworded (description, steps, category, kind)" else empty end),
-               (if $role != "planner" and ([$p.depends_on, $p.priority, $p.parallel_ok] != [$n.depends_on, $n.priority, $n.parallel_ok])
-                  then "\($n.id): only the planner changes depends_on, priority and parallel_ok" else empty end)
+               (if $role != "lead" and ([$p.depends_on, $p.priority, $p.parallel_ok, $p.touches] != [$n.depends_on, $n.priority, $n.parallel_ok, $n.touches])
+                  then "\($n.id): only the lead changes depends_on, priority, parallel_ok and touches" else empty end)
              end))')" || die "check-features: $features isn't valid JSON"
   fi
   errors="$(sed '/^$/d' <<<"$errors")"
@@ -589,7 +652,7 @@ check_push() { # check_push <the words after `git push`>
   done
   [ -n "$lease" ] || return 0
   for dest in "${dests[@]}"; do
-    [[ "$dest" =~ ^(feat|fix|plan|lead|review)/ ]] || refuse "git push $lease to $dest (a lease is only for a crew branch, feat/ fix/ plan/ lead/ or review/, after a rebase)"
+    [[ "$dest" =~ ^(feat|fix|plan|lead)/ ]] || refuse "git push $lease to $dest (a lease is only for a crew branch, feat/ fix/ plan/ or lead/, after a rebase)"
   done
 }
 
@@ -634,186 +697,393 @@ env_here() {
 # attempt rarely passed where the second hadn't.
 replan_every=2
 
-# --- crew agent: the .agent/ state, compactly ------------------------------
-# Run in an agent's worktree, so a run doesn't read whole files. Projects
-# ship no agent tooling; this is agent-kit's old `pnpm agent`, moved here.
+# --- locks ------------------------------------------------------------------
+# lock_take <name> [<seconds to wait>]: hold $home/locks/<name> for this shell
+# (a folder, so taking it is atomic; mkdir needs no flock, which macOS lacks).
+# A holder that died leaves it behind: its pid file says so. Returns 1 if it
+# can't take it in time (0 seconds: only if it's free now).
+lock_take() {
+  local d="$home/locks/$1" max="${2:-600}" n=0
+  mkdir -p "$home/locks"
+  until mkdir "$d" 2>/dev/null; do
+    if lock_stale "$d"; then rm -rf "$d"; continue; fi
+    [ "$n" -lt "$max" ] || return 1
+    n=$((n + 1)); sleep 1
+  done
+  echo "$BASHPID" > "$d/pid"
+}
+lock_drop() { rm -rf "$home/locks/$1"; }
+# lock_stale <dir>: its holder died, or never wrote its pid (a minute on).
+lock_stale() {
+  local pid; pid="$(cat "$1/pid" 2>/dev/null || true)"
+  if [ -z "$pid" ]; then [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
+  elif kill -0 "$pid" 2>/dev/null; then return 1; fi
+}
+lock_free() { [ ! -d "$home/locks/$1" ] || lock_stale "$home/locks/$1"; }
+
+# --- crew-state: review state, logs and e2e-green, off main -----------------
+# Run state changes all the time (a review, a log line), and on main each one
+# was a PR, and every open PR then needed a rebase. They live on an orphan
+# branch, crew-state, instead:
+#   state/<id>.json  a feature's review state: passes, attempts, and the last
+#                    review's commit (reviewed) and verdict, spec flag included
+#   PROGRESS.md      one line per agent's run (crew agent log)
+#   e2e-green        the main commit where the whole e2e suite last passed
+# main keeps the code and the plan (GOAL, SPEC, DECISIONS, feature_list, STATUS).
+# crew writes it with git's plumbing (no checkout), one change at a time on this
+# machine (the state lock), and pushes without the project's hooks, which test
+# the product's code and have none to test here.
+state_ref="refs/remotes/origin/crew-state"
+state_fetch() { git -C "$repo" fetch --quiet origin "+refs/heads/crew-state:$state_ref" 2>/dev/null || true; }
+state_has() { git -C "$repo" rev-parse -q --verify "$state_ref" >/dev/null; }
+state_show() { git -C "$repo" show "$state_ref:$1" 2>/dev/null; } # state_show <path>, after state_fetch
+# state_commit <message> <path> <file> [<path> <file>]...: those paths set to
+# those files' contents (an empty file name: removed), in one commit on
+# crew-state, pushed. On a race (another machine?) it fetches and tries again.
+state_commit() {
+  local msg="$1" idx parent tree commit try path blob i; shift
+  local -a args=("$@") p=()
+  lock_take state 120 || { echo "crew-state is busy; try again" >&2; return 1; }
+  idx="$(mktemp)"
+  for try in 1 2 3; do
+    state_fetch
+    parent="$(git -C "$repo" rev-parse -q --verify "$state_ref" || true)"
+    if [ -n "$parent" ]; then GIT_INDEX_FILE="$idx" git -C "$repo" read-tree "$parent"
+    else rm -f "$idx"; fi
+    i=1
+    while [ "$i" -lt "${#args[@]}" ]; do
+      path="${args[i-1]}"
+      if [ -z "${args[i]}" ]; then GIT_INDEX_FILE="$idx" git -C "$repo" update-index --force-remove "$path"
+      else
+        blob="$(git -C "$repo" hash-object -w "${args[i]}")"
+        GIT_INDEX_FILE="$idx" git -C "$repo" update-index --add --cacheinfo "100644,$blob,$path"
+      fi
+      i=$((i + 2))
+    done
+    tree="$(GIT_INDEX_FILE="$idx" git -C "$repo" write-tree)"
+    if [ -n "$parent" ] && [ "$tree" = "$(git -C "$repo" rev-parse "$parent^{tree}")" ]; then break; fi # no change
+    p=(); [ -z "$parent" ] || p=(-p "$parent")
+    commit="$(git -C "$repo" commit-tree "$tree" "${p[@]}" -m "$msg")"
+    if git -C "$repo" push --quiet --no-verify origin "$commit:refs/heads/crew-state" 2>/dev/null; then
+      git -C "$repo" update-ref "$state_ref" "$commit"; break
+    fi
+    [ "$try" -lt 3 ] || { rm -f "$idx"; lock_drop state; echo "couldn't push crew-state" >&2; return 1; }
+  done
+  rm -f "$idx"; lock_drop state
+}
+# state_init: crew-state on origin, made the first time from what main had
+# (.agent/state/, PROGRESS.md) and the crew folder's e2e-green.
+state_init() {
+  local f tmp args=() id
+  state_fetch
+  state_has && return 0
+  tmp="$(mktemp -d)"
+  while read -r f; do
+    id="${f##*/}"; git -C "$repo" show "origin/$default:$f" > "$tmp/$id"; args+=("state/$id" "$tmp/$id")
+  done < <(git -C "$repo" ls-tree --name-only "origin/$default" .agent/state/ 2>/dev/null | grep '\.json$' || true)
+  main_file .agent/PROGRESS.md > "$tmp/PROGRESS.md" || : > "$tmp/PROGRESS.md"
+  args+=(PROGRESS.md "$tmp/PROGRESS.md")
+  if [ -s "$home/e2e-green" ]; then cp "$home/e2e-green" "$tmp/e2e-green"; args+=(e2e-green "$tmp/e2e-green"); fi
+  printf '%s\n' "crew's run state for this repo: review state, run logs, e2e-green. Written by crew, never merged." > "$tmp/README"
+  args+=(README "$tmp/README")
+  state_commit "crew-state: from $default's .agent/ state" "${args[@]}"
+  rm -rf "$tmp"
+}
+# state_put <message> <path>: stdin, as that file on crew-state.
+state_put() {
+  local f rc=0; f="$(mktemp)"; cat > "$f"
+  state_commit "$1" "$2" "$f" || rc=$?
+  rm -f "$f"; return "$rc"
+}
+# state_feature <id> <jq program> [<jq args>...]: a feature's state file through it.
+state_feature() {
+  local id="$1" new; shift
+  new="$({ state_show "state/$id.json" || echo "$no_state"; } | jq "$@")" || return 1
+  state_put "$(role_of "${CREW_SLOT:-crew}"): $id" "state/$id.json" <<<"$new"
+}
+state_log() { local line="$*"; { state_show PROGRESS.md || true; echo "$(date -u +%Y-%m-%dT%H:%MZ) | $line"; } | state_put "log: ${line:0:60}" PROGRESS.md; } # state_log <line>
+state_green() { echo "$1" | state_put "e2e-green: ${1:0:7}" e2e-green; } # state_green <main commit>
+
+# --- crew agent: features and their state, compactly ------------------------
+# The feature list is main's; review state and the log, crew-state's. Any
+# slot reads; only a reviewer (or crew) writes review state.
 # shellcheck disable=SC2016 # $id, $cmd and $done in these jq programs are jq's, not the shell's
 agent_cmd() {
-  local cmd="${1:-status}" id="${2:-}" note="${*:3}" top s until
-  top="$(git rev-parse --show-toplevel 2>/dev/null)" || die "crew agent runs in a checkout of the project"
-  cd "$top"
-  local list="$features" progress=.agent/PROGRESS.md
-  plog() { echo "$(date -u +%Y-%m-%dT%H:%MZ) | $*" >> "$progress"; }
-  # A feature's review state, in its own file: every review writing to one shared list
-  # made every open PR conflict there.
-  local state=".agent/state/$id.json"
-  save() { # save <jq args>...: the feature's state file, changed by a jq program
-    local tmp; tmp="$(mktemp)"; mkdir -p .agent/state
-    jq "$@" <<<"$(cat "$state" 2>/dev/null || echo "$no_state")" > "$tmp" && mv "$tmp" "$state"
-  }
-  known() { jq -e --arg id "$id" 'any(.[]; .id == $id)' "$list" >/dev/null || die "unknown feature id: ${id:-(none)}"; }
+  local cmd="${1:-status}" id="${2:-}" note="${*:3}" s until all
+  load "${CREW_REPO:-.}"
+  fetch
+  known() { main_file "$features" | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null || die "unknown feature id: ${id:-(none)}"; }
+  writer() { [ -z "${CREW_ROLE:-}" ] || [ "$CREW_ROLE" = reviewer ] || die "only a reviewer changes review state (crew verdict)"; }
   case "$cmd" in
     status)
-      s="$(tr -d '[:space:]' < .agent/STATUS)"
+      s="$(main_status)"
       case "$s" in DONE|BLOCKED) echo "STOP: STATUS=$s"; return 0 ;; esac
       until="$(paused)"
       if [ -n "$until" ]; then echo "STOP: paused $until"; return 0; fi
       echo "STATUS: $s"
-      with_state "$(cat "$list")" "$(states_here)" | jq -r '
+      features_main | jq -r '
         ([.[] | select(.passes) | .id]) as $done
         | ([.[] | select((.passes | not) and all(.depends_on[]; . as $d | $done | index($d)))] | sort_by(.priority)) as $ready
         | "FEATURES: \(length) total, \($done | length) pass",
           "NEXT: \(if $ready[0] then "\($ready[0].id) \($ready[0].description)" else "none" end)",
           "READY: \([$ready[:10][] | .id + (if .parallel_ok then "*" else "" end)] | join(" "))",
           "RETRYING: \([.[] | select((.passes | not) and .attempts > 0) | "\(.id)(\(.attempts))"] | join(" "))"'
-      echo "HEAD: $(git log -1 --format='%h %s')"
-      echo "RECENT:"; grep -E '^[0-9]{4}-' "$progress" 2>/dev/null | tail -n 5 || true ;;
-    show) with_state "$(cat "$list")" "$(states_here)" | jq -e --arg id "$id" 'first(.[] | select(.id == $id))' || die "unknown feature id: ${id:-(none)}" ;;
+      echo "MAIN: $(git -C "$repo" log -1 --format='%h %s' "origin/$default")"
+      echo "E2E-GREEN: $(state_show e2e-green | cut -c1-7 || true)"
+      echo "RECENT:"; state_show PROGRESS.md | grep -E '^[0-9]{4}-' | tail -n 5 || true ;;
+    show) features_main | jq -e --arg id "$id" 'first(.[] | select(.id == $id))' || die "unknown feature id: ${id:-(none)}" ;;
     pass|unpass)
-      known
-      save --arg cmd "$cmd" '.passes = ($cmd == "pass")'
-      plog "reviewer | $id $cmd${note:+ | $note}" ;;
+      known; writer
+      [ "$cmd" = pass ] || [ -n "$note" ] || die "usage: crew agent unpass <id> <why>"
+      state_feature "$id" --arg cmd "$cmd" '.passes = ($cmd == "pass")' || die "couldn't record it on crew-state"
+      state_log "${CREW_SLOT:-crew} | $id $cmd${note:+ | $note}" || true ;;
     fail)
-      known
-      save '.attempts += 1'
-      s="$(jq .attempts "$state")"
-      echo "ATTEMPTS: $s"
-      [ $((s % replan_every)) -ne 0 ] || echo REPLAN ;;
-    log) [ -n "$id" ] || die "usage: crew agent log '<role> | <ticket> | <what changed> | <what's next>'"; plog "$id${note:+ $note}" ;;
+      known; writer
+      state_feature "$id" '.attempts += 1' || die "couldn't record it on crew-state"
+      all="$(state_show "state/$id.json" | jq .attempts)"
+      echo "ATTEMPTS: $all"
+      [ $((all % replan_every)) -ne 0 ] || echo REPLAN ;;
+    log) [ -n "$id" ] || die "usage: crew agent log '<slot> | <ticket> | <what changed> | <what's next>'"
+      state_log "$id${note:+ $note}" || die "couldn't log it on crew-state" ;;
     *) die "usage: crew agent <status|show|pass|unpass|fail|log> [args]" ;;
   esac
 }
 
-# model_for <role> [<task>]: its model. The reviewer's depends on the task: a
-# REVIEW (unless marked DEEP) or a MERGE runs on reviewer-fast; a DEEP review
-# and anything else (the final pass) on the reviewer's own. Started with no
-# task, the reviewer is on reviewer-fast, as most of its tasks are.
+# model_for <slot> [<slice>] [<task>]: its model. A reviewer's depends on the
+# task: a review the gate made deep, and the final pass, run on the reviewer's
+# own model; any other review on reviewer-fast, as most are.
 model_for() {
-  if [ "$1" != reviewer ]; then echo "${models[$1]}"; return; fi
-  case "${2:-REVIEW}" in
-    *REVIEW*DEEP*) review_model deep ;;
-    REVIEW*|MERGE*) review_model fast ;;
-    *) review_model deep ;;
+  local role; role="$(role_of "$1")"
+  if [ "$role" != reviewer ]; then echo "${models[$role]}"; return; fi
+  case "${2:-review-full}:${3:-}" in
+    review-final:*|*REVIEW*DEEP*) review_model deep ;;
+    *) review_model fast ;;
   esac
 }
 
-# --- crew send: a crewmate's next task, in a fresh context -----------------
-# Everything a task needs is in the repo, its PR and the crew folder, so each
-# one starts from a cleared context. tasks.log keeps every task sent.
-send_task() { # send_task <role> <task>...
-  local role="${1:-}" st task m
-  shift || true
+# --- crew send: a slot's next task, in a fresh context, on its slice ----------
+# Everything a task needs is in the repo, its PR, crew-state and the crew
+# folder, so each starts from a fresh context, on the prompt slice for it
+# (with the UI rules when it's a UI feature). crew tick sends almost every
+# task; the lead sends what needs its judgment. tasks.log keeps every task
+# sent; slots/<slot>.json the one each slot is on.
+# is_ui <id>: whether main's feature is a UI one: the design ticket, a
+# ui/design/web category, or touches under apps/web or packages/ui.
+is_ui() {
+  [[ "$1" =~ ^F-[0-9]+$ ]] || return 1
+  features_main | jq -e --arg id "$1" 'any(.[]; .id == $id and (.kind == "design-polish"
+    or (.category | test("^(ui|design|web|frontend)$"; "i"))
+    or any(.touches[]?; test("^(apps/web|packages/ui)(/|$)"))))' >/dev/null
+}
+task_id() { grep -oE '\bF-[0-9]+\b|\bfix/[A-Za-z0-9._-]+' <<<"$1" | head -n1 | sed 's/[.]*$//' || true; } # task_id <task>: the feature or fix/ branch it names
+# free_branch <branch>: detach it in any idle slot's worktree (clean, not
+# working) that has it checked out, so another slot can check it out.
+free_branch() {
+  local r wt
+  for r in "${roles[@]:1}"; do
+    wt="$home/wt-$r"
+    [ "$(git -C "$wt" branch --show-current 2>/dev/null)" = "$1" ] || continue
+    case "$(hc_status "$slug-$r")" in working|blocked) continue ;; esac
+    [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] && git -C "$wt" checkout --quiet --detach 2>/dev/null || true
+  done
+}
+send_task() { # send_task <slot> <slice> <task>...
+  local slot="${1:-}" slice="${2:-}" st task m id ui=no
+  shift 2 || true
   task="$*"; task="${task#"[from lead] "}"
-  [[ " ${roles[*]:1} " == *" $role "* ]] || die "usage: crew send <${roles[*]:1}> <task>"
-  [ -n "$task" ] || die "usage: crew send $role <task>"
-  st="$(hc_status "$slug-$role")"
+  [[ " ${roles[*]} " == *" $slot "* ]] || die "usage: crew send <slot> <slice> <task> (slots: ${roles[*]})"
+  slice_ok "$slot" "$slice" || die "$slice isn't a slice for $slot (lead: lead-kickoff|lead-runtime; builder: build-new|build-fix; reviewer: review-full|review-delta|review-final)"
+  [ -n "$task" ] || die "usage: crew send $slot $slice <task>"
+  st="$(hc_status "$slug-$slot")"
   case "$st" in
     idle|done) ;;
-    "") die "the $role isn't running ($slug-$role)" ;;
-    *) die "the $role is $st: send it a task only once it's idle (hc read $slug-$role shows why)" ;;
+    "") die "the $slot isn't running ($slug-$slot)" ;;
+    *) die "the $slot is $st: send it a task only once it's idle (hc read $slug-$slot shows why)" ;;
   esac
   models_from "$home/models"
-  m="$(model_for "$role" "$task")"
-  hc_fresh "$slug-$role" "$m" || die "the $role didn't start again on $m; see the crew's space in the app"
-  hc send "$slug-$role" "[from lead] $task" >/dev/null
-  printf '%s %s %s\n' "$(date -Is)" "$role" "$task" >> "$home/tasks.log"
-  echo "sent to the $role, in a fresh context: $task"
+  id="$(task_id "$task")"
+  if [ -n "$id" ] && [ "$slot" != lead ]; then
+    if [[ "$id" == fix/* ]]; then free_branch "$id"; else free_branch "feat/$id"; fi
+    rm -f "$home/stuck/$id"
+    if is_ui "$id"; then ui=yes; fi
+  fi
+  m="$(model_for "$slot" "$slice" "$task")"
+  crew_layout="${crew_layout:-$(layout)}"
+  hc_fresh "$slug-$slot" "$m" "$(prompt_for "$slot" "$slice" "$ui")" || die "the $slot didn't start again on $m; see the crew's space in the app"
+  hc send "$slug-$slot" "[from lead] $task" >/dev/null
+  mkdir -p "$home/slots"
+  jq -n --arg slice "$slice" --arg task "$task" --arg id "$id" --argjson at "$(date +%s)" '{$slice, $task, $id, $at}' > "$home/slots/$slot.json"
+  printf '%s %s %s\n' "$(date -Is)" "$slot" "$task" >> "$home/tasks.log"
+  echo "sent to the $slot ($slice), in a fresh context: $task"
 }
-last_task() { awk -v r="$1" '$2 == r { t = $0 } END { sub(/^[^ ]+ [^ ]+ /, "", t); print t }' "$home/tasks.log" 2>/dev/null || true; } # last_task <role>
+last_task() { jq -r '.task // empty' "$home/slots/$1.json" 2>/dev/null || true; } # last_task <slot>
+# slot_free <slot>: idle in hc, and not just sent a task (its status lags).
+slot_free() {
+  case "$(hc_status "$slug-$1")" in idle|done) ;; *) return 1 ;; esac
+  [ "$(( $(date +%s) - $(jq -r '.at // 0' "$home/slots/$1.json" 2>/dev/null || echo 0) ))" -ge 45 ]
+}
 
-# --- crew merge: a bookkeeping PR, merged by script ----------------------------
-# plan/, lead/ and review/ PRs change only .agent/ (and .claude/settings.json),
-# so a script can check them: who may change what (check-features, against the
-# PR's head) and the repo's own schema check, from an archive of that head. No
-# agent spends a turn on the merge. A fix/ PR, or one GitHub won't merge (a
-# conflict), goes to the reviewer (MERGE).
+# --- crew report, crew ask: a crewmate's word to crew tick ------------------
+# Reports go to the tick, not the lead: it routes on most of them by what it
+# can see (a ready PR, a question file), and passes the rest (stuck, the final
+# pass) to the lead. Each is also a line in the timings, for crew times.
+report_cmd() { # report_cmd <line>...
+  local line="$*" slot="${CREW_SLOT:-owner}"
+  [ -n "$line" ] || die "usage: crew report '<line>'"
+  [[ "$line" == "[from "* ]] || line="[from $(role_of "$slot")] $line"
+  mkdir -p "$home/inbox"
+  printf '%s\n' "$line" > "$home/inbox/$(date +%s%N)-$slot"
+  printf '%s %s %s\n' "$(date -Is)" "$slot" "$line" >> "$home/reports.log"
+  timings_note "$line"
+  touch "$home/tick.now"
+  echo "reported; crew tick routes it"
+}
+# timings_note <line>: a report in the timings file, as if the lead read it
+# (crew times reads the reviews' kinds from them); not a turn of the lead's.
+timings_note() {
+  local f; f="$(timings_file "$repo")"; mkdir -p "${f%/*}"
+  jq -cn --arg msg "$1" '{ts: (now | floor), tool: "crew", role: "lead", event: "report", $msg}' >> "$f" 2>/dev/null || true
+}
+ask_cmd() { # ask_cmd <id>: a new question file, printed
+  local id="${1:?usage: crew ask <id>}" slot="${CREW_SLOT:-owner}" k=1 f
+  mkdir -p "$home/questions"
+  while [ -e "$home/questions/$id-$slot-$k.md" ]; do k=$((k + 1)); done
+  f="$home/questions/$id-$slot-$k.md"
+  cat > "$f" <<Q
+status: open
+from: $slot   for: $id
+resume: <what you were doing, and exactly where to pick up>
+
+## 1. <question>
+why it matters: <what changes with the answer>
+options: a) ... b) ...
+recommend: <your pick, and why>
+answer:
+Q
+  echo "$f"
+}
+
+# --- crew merge: a plan/ or lead/ PR, merged by script ----------------------
+# They change only .agent/ (and .claude/settings.json), so a script can check
+# them: who may change what (check-features, against the PR's head) and the
+# repo's own schema check, from an archive of that head. Under the merge lock,
+# so main moves one merge at a time.
 merge_pr() { # merge_pr <PR url or number>
-  local info n branch head role bad rc tmp
+  local info n branch head bad rc tmp
   info="$(ghr pr view "$1" --repo "$ghname" --json number,url,headRefName,headRefOid,state,files)" || die "no such PR on $ghname: $1"
   read -r n branch head < <(jq -r '"\(.number) \(.headRefName) \(.headRefOid)"' <<<"$info")
   [ "$(jq -r .state <<<"$info")" = OPEN ] || die "#$n isn't open"
   case "$branch" in
-    plan/*) role=planner ;; lead/*) role=lead ;; review/*) role=reviewer ;;
-    *) die "#$n is on $branch: crew merge takes plan/, lead/ and review/ PRs; a fix/ PR goes to the reviewer (MERGE)" ;;
+    plan/*|lead/*) ;;
+    *) die "#$n is on $branch: crew merge takes plan/ and lead/ PRs; a feat/ or fix/ PR merges through crew verdict" ;;
   esac
   bad="$(jq -r '.files[].path | select(startswith(".agent/") or . == ".claude/settings.json" | not)' <<<"$info")"
-  [ -z "$bad" ] || die "#$n changes more than .agent/ (${bad//$'\n'/ }): send it to the reviewer (MERGE)"
+  [ -z "$bad" ] || die "#$n changes more than .agent/ (${bad//$'\n'/ }): put that in a fix/ PR"
   git -C "$repo" cat-file -e "$head^{commit}" 2>/dev/null || git -C "$repo" fetch --quiet origin "refs/pull/$n/head" || die "couldn't fetch #$n"
   git -C "$repo" fetch --quiet origin "$default"
-  (cd "$repo" && check_features --against "origin/$default" --head "$head" --role "$role") || die "#$n: the .agent/ check failed (above)"
+  (cd "$repo" && check_features --against "origin/$default" --head "$head" --role lead) || die "#$n: the .agent/ check failed (above)"
   tmp="$(mktemp -d)"
   git -C "$repo" archive "$head" .agent scripts | tar -x -C "$tmp"
   rc=0; [ ! -f "$tmp/scripts/check-agent-state.ts" ] || (cd "$tmp" && node scripts/check-agent-state.ts) || rc=$?
   rm -rf "$tmp"
   [ "$rc" = 0 ] || die "#$n: the repo's .agent/ check failed (above)"
+  lock_take merge 900 || die "the merge queue is busy; try again in a few minutes"
   ghr pr merge "$n" --repo "$ghname" --squash --match-head-commit "$head" >/dev/null \
-    || die "GitHub didn't merge #$n (a conflict with $default? then send it to the reviewer: MERGE)"
+    || { lock_drop merge; die "GitHub didn't merge #$n (a conflict with $default? rebase it on origin/$default)"; }
+  lock_drop merge
   echo "merged: $(jq -r .url <<<"$info")"
 }
 
-# --- crew record: review state on main, by script -----------------------------
-# A failed review's attempt, or a final pass's unpass, goes on main in a review/
-# PR. The reviewer only asks: `crew record` queues it in records/ and answers at
-# once. Each minute the heartbeat terminal puts what's queued in one commit, in
-# wt-clerk (a worktree with its own ports and database), through every hook the
-# repo runs; pushes it as the crew; and merges it with crew merge.
-attempts_on_main() { states_main | jq --arg id "$1" '.[$id].attempts // 0'; } # after a fetch
-record_cmd() { # record_cmd fail|unpass <id> [<why>]
-  local what="${1:-}" id="${2:-}" why="${*:3}" k
-  case "$what" in fail|unpass) ;; *) die "usage: crew record fail <id> | crew record unpass <id> <why>" ;; esac
-  [ "$what" = fail ] || [ -n "$why" ] || die "usage: crew record unpass <id> <why>"
-  fetch
-  main_file "$features" | jq -e --arg id "$id" 'any(.[]; .id == $id)' >/dev/null || die "unknown feature id: ${id:-(none)}"
-  mkdir -p "$home/records"
-  printf '%s\n' "$what $id $why" > "$home/records/$(date +%s%N)-$id"
-  if [ "$what" = fail ]; then
-    k=$(($(attempts_on_main "$id") + $(cat "$home"/records/*-"$id" 2>/dev/null | grep -c "^fail $id " || true)))
-    echo "ATTEMPTS: $k"
-    [ $((k % replan_every)) -ne 0 ] || echo REPLAN # as crew agent fail
-  fi
-  echo "queued: on $default in a few minutes, through its own PR"
+# --- jobs: the gate, the background e2e runs and the merge queue ------------
+# Each is a JSON file, jobs/<kind>/<key>.json, that crew tick starts in the
+# background (one per kind at a time, each in its own worktree) and watches:
+#   gate   a ready PR's head: install, check-features, the pre-commit hooks or
+#          unit tests, the PR's own e2e specs and the smoke tests, impeccable's
+#          detector on a UI feature; then its tier (fast|deep) and scope
+#          (full|re-review) for the review. A red gate turns the PR to draft.
+#   e2e    the whole suite on a deep PR's head (its merge waits for it) or on
+#          main (the main check), one at a time on the machine (the e2e lock).
+#   merge  a passed PR, serially: rebased on main if main moved (then the
+#          smoke tests), squash-merged, and passes on crew-state.
+# status: queued, running, pass, fail, or crashed. The watchdog: a running job
+# whose process died, or that ran past its timeout, is killed (with its
+# children) and crashed, and runs once more; a second crash wakes the lead.
+job_timeout() { case "$1" in gate) echo 900 ;; e2e) echo 5400 ;; *) echo 1800 ;; esac; }
+job_file() { echo "$home/jobs/$1/$2.json"; } # job_file <kind> <key>
+job_get() { jq -r --arg k "$2" '.[$k] // empty' "$1" 2>/dev/null || true; } # job_get <file> <field>
+job_set() { # job_set <file> <jq program> [<jq args>...]: rewritten in one rename
+  local f="$1" tmp; shift
+  tmp="$(mktemp "$f.XXXXXX")"
+  if jq "$@" "$f" > "$tmp"; then mv "$tmp" "$f"; else rm -f "$tmp"; return 1; fi
 }
-# clerk_record <record file>...: those records, in one commit and PR, merged.
-# Every step is checked by hand: set -e doesn't hold in a subshell that's an
-# if's condition, which is how clerk_work calls it.
-clerk_record() {
-  local wt="$home/wt-clerk"
-  (
-    eval "$(crew_env clerk)" || exit 1
-    helper_wt clerk || exit 1
-    cd "$wt" || exit 1
-    git fetch --quiet origin "$default" || exit 1
-    git checkout --quiet --force -B "review/records-$(date +%s)" "origin/$default" || exit 1
-    write_env clerk || exit 1
-    project_install >/dev/null || exit 1 # for the commit hook
-    local f what id why made="" url
-    for f in "$@"; do
-      read -r what id why < "$f"
-      agent_cmd "$what" "$id" "$why" >/dev/null || exit 1
-      made+="${made:+, }$what $id"
+job_queue() { # job_queue <kind> <key> <JSON fields>: queued, unless it's there already
+  local f; f="$(job_file "$1" "$2")"
+  [ ! -f "$f" ] || return 0
+  mkdir -p "${f%/*}"
+  jq -n --arg kind "$1" --arg key "$2" --argjson extra "$3" --argjson now "$(date +%s)" \
+    '{$kind, $key, status: "queued", queued_at: $now, retries: 0, log: null} + $extra' > "$f"
+}
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+job_done() { # job_done <file> pass|fail [<jq args>... <program>]: its result, and a poke for the tick
+  local f="$1" st="$2" prog=.; shift 2
+  if [ $# -gt 0 ]; then prog="${*: -1}"; set -- "${@:1:$#-1}"; fi
+  job_set "$f" --arg st "$st" --argjson now "$(date +%s)" "$@" "($prog) | .status = \$st | .ended_at = \$now" || true
+  touch "$home/tick.now"
+}
+kill_tree() { # kill_tree <pid>: it and everything it started
+  local c
+  for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+jobs_watch() {
+  local f pid started timeout n now; now="$(date +%s)"
+  shopt -s nullglob
+  for f in "$home"/jobs/*/*.json; do
+    [ "$(job_get "$f" status)" = running ] || continue
+    pid="$(cat "${f%.json}.pid" 2>/dev/null || true)" started="$(job_get "$f" started_at)" timeout="$(job_timeout "$(job_get "$f" kind)")"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ $((now - started)) -lt "$timeout" ]; then continue; fi
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then kill_tree "$pid"; fi
+    n=$(($(job_get "$f" retries) + 1))
+    job_set "$f" --argjson n "$n" --arg tail "$(tail -n 30 "$(job_get "$f" log)" 2>/dev/null || true)" \
+      '.retries = $n | .crash_tail = $tail | .status = (if $n <= 1 then "queued" else "crashed" end)' || true
+    if [ "$n" -le 1 ]; then log "watchdog: $(job_get "$f" kind) $(job_get "$f" key) died or hung; once more"
+    else
+      log "watchdog: $(job_get "$f" kind) $(job_get "$f" key) crashed twice"
+      lead_event "crash-$(job_get "$f" kind)-$(job_get "$f" key)" "[from gate] CRASHED: $(job_get "$f" url) $(job_get "$f" kind) at $(job_get "$f" key): $(job_get "$f" log)"
+    fi
+  done
+  shopt -u nullglob
+}
+# jobs_work: each kind's oldest queued job, unless one of that kind runs.
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+jobs_work() {
+  local kind f next nb now; now="$(date +%s)"
+  for kind in gate e2e merge; do
+    next=""
+    shopt -s nullglob
+    for f in "$home/jobs/$kind"/*.json; do
+      case "$(job_get "$f" status)" in running) next=""; break ;; queued) ;; *) continue ;; esac
+      nb="$(job_get "$f" not_before)"; [ "${nb:-0}" -le "$now" ] || continue
+      if [ -z "$next" ] || [ "$(job_get "$f" queued_at)" -lt "$(job_get "$next" queued_at)" ]; then next="$f"; fi
     done
-    git add .agent && git commit --quiet -m "chore: review state ($made)" || exit 1
-    git push --quiet -u origin HEAD || exit 1
-    url="$(gh pr create --repo "$ghname" --base "$default" --title "chore: review state ($made)" \
-      --body "Review state, recorded by crew for the reviewer (\`crew record\`).")" || exit 1
-    merge_pr "$url" || exit 1
-    git checkout --quiet --detach "origin/$default"
-  )
+    shopt -u nullglob
+    [ -n "$next" ] || continue
+    # Running before it starts, and its pid in a file of its own: the job
+    # writes its result to the JSON, maybe before this line would.
+    job_set "$next" --argjson now "$now" --arg log "${next%.json}.log" '.status = "running" | .started_at = $now | .log = $log' || continue
+    "${kind}_run" "$next" </dev/null >/dev/null 2>&1 &
+    echo $! > "${next%.json}.pid"
+  done
 }
-# The queued records, each minute. If they fail (a broken main fails the hooks),
-# the queue waits 10 minutes, and keeps its order.
-clerk_work() {
-  local -a f=()
-  [ "$(date +%s)" -ge "$(cat "$home/clerk-wait" 2>/dev/null || echo 0)" ] || return 0
-  shopt -s nullglob; f=("$home"/records/*); shopt -u nullglob
-  [ ${#f[@]} -gt 0 ] || return 0
-  if clerk_record "${f[@]}" >> "$home/clerk.log" 2>&1; then
-    rm -f "${f[@]}" "$home/clerk-wait"; log "recorded on $default: ${#f[@]} review state change(s)"
-  else
-    echo $(($(date +%s) + 600)) > "$home/clerk-wait"; log "couldn't record review state on $default; again in 10 minutes ($home/clerk.log)"
-  fi
+# in_wt <helper> <ref...>: cd to its worktree, at that commit, with the crew's
+# environment (for gh and pushes), its .env and the project installed.
+in_wt() {
+  local h="$1" sha="$2"; shift 2
+  eval "$(crew_env "$h")" || return 1
+  helper_wt "$h" && cd "$home/wt-$h" && git fetch --quiet origin "$default" "$@" \
+    && git checkout --quiet --force --detach "$sha" && write_env "$h" && project_install
 }
-
 # helper_wt <helper>: its worktree (wt-<helper>), made at origin/<default> if missing.
 helper_wt() {
   [ -d "$home/wt-$1" ] || { git -C "$repo" worktree prune && git -C "$repo" worktree add --quiet --detach "$home/wt-$1" "origin/$default"; }
@@ -825,93 +1095,647 @@ project_install() {
   install="$(jq -r '.install // empty' .agent/project.json 2>/dev/null)"
   [ -z "$install" ] || bash -c "$install"
 }
+# newest <file>...: the one changed last (none: nothing).
+# shellcheck disable=SC2012 # job files are named by PR number and commit
+newest() { ls -t "$@" 2>/dev/null | head -n1 || true; }
+# jobs_with <kind|*> <status regex> [<key prefix>]: those jobs' files, one jq for all.
+jobs_with() {
+  local -a jobfiles=(); shopt -s nullglob
+  # shellcheck disable=SC2206 # the kind may be a glob
+  jobfiles=("$home"/jobs/$1/"${3:-}"*.json); shopt -u nullglob
+  [ ${#jobfiles[@]} -eq 0 ] || jq -r --arg re "^($2)$" 'select(.status | test($re)) | input_filename' "${jobfiles[@]}" 2>/dev/null || true
+}
+last_step() { sed -n 's/^== //p' "$1" | tail -n1; } # last_step <log>: its last "== <step>"
+has_script() { jq -e --arg s "$1" '.scripts[$s]' package.json >/dev/null 2>&1; } # has_script <name>: package.json has it
 
-# --- crew gate: a review's mechanical checks, run by crew rather than a model --
-# The lead queues a ready PR with `crew gate <PR> [--deep]`; the heartbeat runs
-# one gate at a time, in the background, in wt-gate: the PR's head, its install,
-# check-features, the pre-commit hooks on every file (or the unit tests, in a
-# repo without lefthook) and, for a DEEP review, the whole e2e suite. A red gate
-# turns the PR back to draft. The result goes to the lead as a [from gate]
-# report and stays in gates/, keyed by head commit, for the reviewer to read
-# instead of running the same checks.
-gate_out() { echo "$home/gates/$1-${2:0:7}-$3"; } # gate_out <n> <sha> <fast|deep>: its files, without .log or .result
-gate_cmd() { # gate_cmd <PR url or number> [--deep]
-  local pr="${1:?usage: crew gate <PR url or number> [--deep]}" tier=fast n sha t
-  [ "${2:-}" != --deep ] || tier=deep
-  read -r n sha < <(ghr pr view "$pr" --repo "$ghname" --json number,headRefOid --jq '"\(.number) \(.headRefOid)"') \
-    && [ -n "$sha" ] || die "no such PR on $ghname: $pr"
-  # A deep gate covers a fast one.
-  for t in deep $([ "$tier" = fast ] && echo fast); do
-    if [ -f "$(gate_out "$n" "$sha" "$t").result" ]; then cat "$(gate_out "$n" "$sha" "$t").result"; return 0; fi
-    if [ -f "$(gate_out "$n" "$sha" "$t").log" ] || compgen -G "$home/gates/queue/*-$n-$sha-$t" >/dev/null; then
-      echo "the $t gate for #$n at ${sha:0:7} is queued or running; its result comes to you as a [from gate] report"
-      return 0
-    fi
-  done
-  mkdir -p "$home/gates/queue"
-  rm -f "$home/gates/queue/"*"-$n-"* # an older head's, or the fast one a deep one replaces
-  touch "$home/gates/queue/$(date +%s)-$n-$sha-$tier" # oldest first, by name
-  echo "queued: the $tier gate for #$n at ${sha:0:7}; its result comes to you as a [from gate] report (within a minute or two, more for --deep)"
+# --- the gate (stage A): a ready PR's mechanical checks, its tier and scope ---
+# numstat <from> <to>: "added<TAB>deleted<TAB>file" for code (no lockfiles,
+# builds or generated files), binaries as 0; in the current checkout.
+generated=(':(exclude,glob)**/*.lock' ':(exclude,glob)**/package-lock.json' ':(exclude,glob)**/pnpm-lock.yaml'
+  ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/dist/**' ':(exclude,glob)**/*.min.*' ':(exclude,glob)**/*.snap'
+  ':(exclude).agent')
+numstat() {
+  git diff --numstat "$1" "$2" -- . "${generated[@]}" \
+    | awk -F'\t' '{ a = ($1 == "-") ? 0 : $1; d = ($2 == "-") ? 0 : $2; print a "\t" d "\t" $3 }'
 }
-# gate_work: from the heartbeat, each minute: the oldest queued gate, unless one
-# runs. The pid file (not `jobs`) also covers a gate left running by a heartbeat
-# that restarted.
-gate_work() {
-  local pid q=() name n sha tier
-  pid="$(cat "$home/gates/running" 2>/dev/null || true)"
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
-  shopt -s nullglob; q=("$home"/gates/queue/*); shopt -u nullglob
-  [ ${#q[@]} -gt 0 ] || return 0
-  name="${q[0]##*/}"; rm -f "${q[0]}"
-  IFS=- read -r _ n sha tier <<<"$name"
-  gate_run "$n" "$sha" "$tier" </dev/null >/dev/null 2>&1 &
-  echo $! > "$home/gates/running"
+loc_of() { awk -F'\t' '{ n += $1 + $2 } END { print n + 0 }'; }
+# sensitive <from> <to>: the changed files under a sensitive path (.agent/project.json's
+# sensitive_paths globs, else these), by git's own glob rules.
+sensitive() {
+  local -a globs
+  mapfile -t globs < <(jq -r '.sensitive_paths[]?' .agent/project.json 2>/dev/null | grep . \
+    || printf '%s\n' '**/auth/**' '**/migrations/**' 'packages/contracts/**' '**/permissions/**' '**/billing/**')
+  git diff --name-only "$1" "$2" -- "${globs[@]/#/:(glob)}"
 }
-# gate_run <n> <sha> <fast|deep>: one gate. Its log has "== <step>" before each
-# step; its one-line result goes in .result and to the lead.
-gate_run() {
-  local n="$1" sha="$2" tier="$3" out steps step line
-  out="$(gate_out "$n" "$sha" "$tier")"
+join5() { awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 }'; }
+lines_json() { jq -Rnc '[inputs | select(. != "")]'; }
+risky() { main_file .agent/SPEC.md | awk '/^## Risky features/ { on = 1; next } /^## / { on = 0 } on' | grep -qE "^[-*] *$1\\b"; } # risky <id>
+# last_review <n> <id>: the commit the last failed review graded, if any:
+# crew-state's for a feature, the crew folder's verdicts for a fix/ PR.
+last_review() {
+  if [[ "$2" =~ ^F-[0-9]+$ ]]; then { state_show "state/$2.json" || echo '{}'; } | jq -r 'select(.verdict == "fail") | .reviewed // empty'
+  else jq -r 'select(.verdict == "fail") | .sha // empty' "$home/verdicts/$1.json" 2>/dev/null || true; fi
+}
+# gate_route <n> <id> <head>, in wt-gate at the head: the review's tier and
+# scope, as JSON. Deep: a Risky feature, a sensitive path, or over 300 lines.
+# A re-review: after a failed review whose commit is still here, unless the
+# delta is over 300 lines, adds over 100 outside the reviewed diff's files,
+# touches new sensitive paths, or a rebase that range-diff can't line up.
+gate_route() {
+  local n="$1" id="$2" head="$3" base loc prev scope=full rebased=false range="" delta dloc outside newhot hot
+  local -a tier_why=() scope_why=()
+  base="$(git merge-base "origin/$default" "$head")"
+  loc="$(numstat "$base" "$head" | loc_of)"
+  if [[ "$id" =~ ^F- ]] && risky "$id"; then tier_why+=("$id is under Risky features in SPEC.md"); fi
+  hot="$(sensitive "$base" "$head" | join5)"
+  if [ -n "$hot" ]; then tier_why+=("sensitive paths: $hot"); fi
+  if [ "$loc" -gt 300 ]; then tier_why+=("$loc lines of code (over 300)"); fi
+  prev="$(last_review "$n" "$id")"
+  if [ -z "$prev" ]; then scope_why+=("no failed review before")
+  elif ! git cat-file -e "$prev^{commit}" 2>/dev/null && ! git fetch --quiet origin "$prev" 2>/dev/null; then
+    scope_why+=("the last review's commit $prev is gone")
+  else
+    scope=re-review
+    local pbase r1; pbase="$(git merge-base "origin/$default" "$prev")"; r1="$(mktemp)"
+    git diff --name-only "$pbase" "$prev" > "$r1"
+    if ! git merge-base --is-ancestor "$prev" "$head"; then
+      # Rebased: line the reviewed commits up with the new ones. A reviewed
+      # commit with no match ("<" on the left) means it can't tell what
+      # changed; a new one on the right alone is the fix. The delta is how
+      # the PR's diff changed, not main's changes in between.
+      rebased=true range="${home}/jobs/gate/$n-${head:0:7}.range-diff.txt"
+      git range-diff "$pbase..$prev" "$base..$head" > "$range" 2>&1 || true
+      if grep -qE -- '^ *[0-9]+: +[0-9a-f]+ < +-: ' "$range"; then scope_why+=("rebased, and range-diff can't match every reviewed commit"); fi
+      delta="$(numstat "$base" "$head")"
+      dloc="$(diff <(git diff "$pbase" "$prev") <(git diff "$base" "$head") | grep -cE '^[<>] [-+]' || true)"
+    else delta="$(numstat "$prev" "$head")"; dloc="$(loc_of <<<"$delta")"; fi
+    if [ "$dloc" -gt 300 ]; then scope_why+=("the delta is $dloc lines (over 300)"); fi
+    outside="$(awk -F'\t' -v r1="$r1" 'FILENAME == r1 { seen[$0] = 1; next } !($3 in seen) { n += $1 } END { print n + 0 }' "$r1" - <<<"$delta")"
+    if [ "$outside" -gt 100 ]; then scope_why+=("the delta adds $outside lines outside the reviewed diff's files"); fi
+    newhot="$(sensitive "$([ "$rebased" = true ] && echo "$base" || echo "$prev")" "$head" | { grep -vxFf "$r1" || true; } | join5)"
+    if [ -n "$newhot" ]; then scope_why+=("the delta touches new sensitive paths: $newhot"); fi
+    rm -f "$r1"
+    [ ${#scope_why[@]} -eq 0 ] || scope=full
+  fi
+  jq -n --arg tier "$([ ${#tier_why[@]} -eq 0 ] && echo fast || echo deep)" --arg scope "$scope" \
+    --arg base "$base" --arg previous "$prev" --arg head "$head" --argjson loc "$loc" --argjson rebased "$rebased" --arg range "$range" \
+    --argjson tier_why "$(printf '%s\n' "${tier_why[@]}" | lines_json)" --argjson scope_why "$(printf '%s\n' "${scope_why[@]}" | lines_json)" \
+    '{$tier, $tier_why, $scope, $scope_why, $base, previous: (if $previous == "" then null else $previous end), $head, $loc, $rebased}
+     + (if $range != "" then {range_diff: $range} else {} end)'
+}
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+gate_run() { # gate_run <job file>
+  local f="$1" n sha id out step steps route="" detect=""
+  n="$(job_get "$f" pr)" sha="$(job_get "$f" sha)" id="$(job_get "$f" id)" out="${f%.json}.log"
   (
     set -o pipefail
-    eval "$(crew_env gate)" || exit 1
     echo "== checkout"
-    helper_wt gate && cd "$home/wt-gate" && git fetch --quiet origin "$default" "pull/$n/head" \
-      && git checkout --quiet --force --detach "$sha" || exit 1
-    echo "== install"
-    write_env gate && project_install || exit 1
+    in_wt gate "$sha" "pull/$n/head" || exit 1
     echo "== check-features"
     check_features --against "origin/$default" --head "$sha" --role builder || exit 1
     if [ -f lefthook.yml ]; then
-      echo "== pre-commit hooks"
-      pnpm exec lefthook run pre-commit --all-files || exit 1
-    elif jq -e '.scripts.test' package.json >/dev/null 2>&1; then
-      echo "== unit tests"
-      pnpm test || exit 1
+      echo "== pre-commit hooks"; pnpm exec lefthook run pre-commit --all-files || exit 1
+    elif has_script test; then
+      echo "== unit tests"; pnpm test || exit 1
     fi
-    if [ "$tier" = deep ] && jq -e '.scripts.e2e' package.json >/dev/null 2>&1; then
-      echo "== whole e2e suite"
-      pnpm e2e || exit 1
+    # agent-kit's pre-push e2e: the smoke tests, then the specs this branch
+    # changed or whose imports it changed (Playwright's --only-changed).
+    if [ -f packages/e2e/scripts/pre-push.ts ]; then
+      echo "== scoped e2e (smoke and the PR's own)"; node packages/e2e/scripts/pre-push.ts || exit 1
+    elif has_script e2e:smoke; then
+      echo "== smoke e2e"; pnpm e2e:smoke || exit 1
     fi
     echo "== done"
-  ) > "$out.log" 2>&1
-  steps="$(sed -n 's/^== //p' "$out.log")"
-  step="${steps##*$'\n'}"
-  line="[from gate] https://github.com/$ghname/pull/$n"
-  if [ "$step" = "done" ]; then
-    steps="${steps%$'\n'done}"
-    line+=" PASS at ${sha:0:7} ($tier: ${steps//$'\n'/, }): $out.log"
-  else
-    line+=" FAIL at ${sha:0:7} ($tier) on ${step:-its start}, the PR is a draft again: $out.log"
-    ghr pr ready "$n" --repo "$ghname" --undo >/dev/null 2>&1 || true
+  ) > "$out" 2>&1
+  steps="$(sed -n 's/^== //p' "$out")"; step="$(last_step "$out")"
+  if [ "$step" != "done" ]; then
+    pr_draft "$n"
+    log "gate: #$n at ${sha:0:7} FAIL on ${step:-its start}; the PR is a draft again"
+    job_done "$f" fail --arg step "${step:-its start}" '.failed_step = $step'
+    return
   fi
-  echo "$line" > "$out.result"
-  rm -f "$home/gates/running"
-  log "gate: ${line#\[from gate\] }"
-  hc send "$lead" "$line" </dev/null >/dev/null 2>&1 || true
+  steps="${steps%$'\n'done}"
+  route="$(cd "$home/wt-gate" && eval "$(crew_env gate)" && gate_route "$n" "$id" "$sha" 2>>"$out")" || route='{"tier": "deep", "tier_why": ["the routing failed; see the log"], "scope": "full", "scope_why": []}'
+  if is_ui "$id"; then detect="$(gate_detect "$n" "$sha" 2>>"$out")"; fi
+  log "gate: #$n at ${sha:0:7} PASS, $(jq -r '"\(.tier), \(.scope)"' <<<"$route")"
+  job_done "$f" pass --argjson route "$route" --arg steps "${steps//$'\n'/, }" --arg detect "$detect" \
+    '. + $route + {checks: $steps} + (if $detect != "" then {$detect} else {} end)'
+}
+# gate_detect <n> <sha>: impeccable's detector on the gate's running app (its
+# home page, and .agent/project.json's detect_paths); prints where its output
+# went, or why it was skipped. Never fails the gate.
+gate_detect() {
+  local tool="$HOME/.claude/skills/impeccable/scripts/impeccable" out="$home/jobs/gate/$1-${2:0:7}-detect.txt" p web
+  [ -x "$tool" ] || { echo "skipped: impeccable isn't installed"; return; }
+  web="$(port_of gate web)"
+  ( cd "$home/wt-gate" && eval "$(crew_env gate)" && timeout 300 ./.agent/init.sh ) >/dev/null 2>&1 || { echo "skipped: the app didn't start (init.sh)"; kill_listeners "$web" "$(port_of gate api)"; return; }
+  : > "$out"
+  while read -r p; do { echo "== $p"; timeout 120 "$tool" detect "http://127.0.0.1:$web$p" 2>&1 || true; } >> "$out"
+  done < <(jq -r '.detect_paths[]?' "$home/wt-gate/.agent/project.json" 2>/dev/null | grep . || echo /)
+  kill_listeners "$web" "$(port_of gate api)"
+  echo "$out"
+}
+# crew gate <PR>: the gate's JSON for the PR's head, or queue it.
+gate_cmd() {
+  local pr="${1:?usage: crew gate <PR url or number>}" info n sha branch f
+  info="$(ghr pr view "$pr" --repo "$ghname" --json number,url,headRefOid,headRefName)" || die "no such PR on $ghname: $pr"
+  read -r n sha branch < <(jq -r '"\(.number) \(.headRefOid) \(.headRefName)"' <<<"$info")
+  f="$(job_file gate "$n-${sha:0:7}")"
+  if [ -f "$f" ]; then cat "$f"; return; fi
+  job_queue gate "$n-${sha:0:7}" "$(jq -c --arg id "$(pr_id "$branch")" '{pr: .number, url, sha: .headRefOid, branch: .headRefName, $id}' <<<"$info")"
+  touch "$home/tick.now"
+  echo "queued: the gate for #$n at ${sha:0:7} (crew tick runs it; crew gate $n shows it)"
+}
+pr_draft() { ghr pr ready "$1" --repo "$ghname" --undo >/dev/null 2>&1 || true; } # pr_draft <n>: back to draft
+e2e_queue_pr() { job_queue e2e "pr-${2:0:7}" "$(jq -nc --argjson pr "$1" --arg sha "$2" --arg url "$3" '{what: "pr", $sha, $pr, $url}')"; } # e2e_queue_pr <n> <sha> <url>
+pr_id() { if [[ "$1" =~ ^feat/(F-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$1"; fi; } # pr_id <branch>: feature id, else the branch
+
+# --- e2e (stage B): the whole suite, one run on this machine at a time ---------
+# On a deep PR's head (queued with its review; its merge waits for it), and on
+# main every few merges (the main check, which keeps e2e-green on crew-state).
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+e2e_run() { # e2e_run <job file>
+  local f="$1" sha what out failing
+  sha="$(job_get "$f" sha)" what="$(job_get "$f" what)" out="${f%.json}.log"
+  (
+    lock_take e2e 3600 || { echo "== the e2e lock stayed busy"; exit 1; }
+    trap 'lock_drop e2e' EXIT
+    echo "== checkout"
+    local -a ref=(); [ "$what" = main ] || ref=("pull/$(job_get "$f" pr)/head")
+    in_wt e2e "$sha" "${ref[@]}" || exit 1
+    if has_script e2e; then echo "== whole e2e suite"; pnpm e2e || exit 1
+    else echo "== no e2e suite (package.json has no e2e script)"; fi
+    echo "== done"
+  ) > "$out" 2>&1
+  if [ "$(last_step "$out")" = "done" ]; then
+    if [ "$what" = main ]; then ( eval "$(crew_env e2e)"; state_green "$sha" ) || true; fi
+    log "e2e: $what at ${sha:0:7} green"
+    job_done "$f" pass
+  else
+    failing="$(grep -E '^\s+[0-9]+\) |✘' "$out" | head -n 10 | sed 's/^ *//' || true)"
+    log "e2e: $what at ${sha:0:7} RED"
+    job_done "$f" fail --arg failing "$failing" '.failing = $failing'
+  fi
+}
+e2e_cmd() { # crew e2e [<args>]: pnpm e2e in this checkout, holding the e2e lock
+  load "${CREW_REPO:-.}"
+  echo "waiting for the machine's e2e slot..." >&2
+  lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
+  trap 'lock_drop e2e' EXIT
+  pnpm e2e "$@"
 }
 
-# --- status, heartbeat, serve, remove -------------------------------------
+# --- crew verdict: a review, recorded; a pass goes to the merge queue --------
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+verdict_cmd() {
+  local id="" want="" pr="" scope="" spec=false info sha url branch gate g_scope comment k
+  id="${1:?usage: crew verdict <id> --pass|--fail --pr <n> --scope full|re-review [--spec]}"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --pass) want=pass; shift ;; --fail) want=fail; shift ;;
+      --pr) pr="${2:?--pr needs a number}"; shift 2 ;;
+      --scope) scope="${2:?--scope needs full or re-review}"; shift 2 ;;
+      --spec) spec=true; shift ;;
+      *) die "crew verdict: unknown argument $1" ;;
+    esac
+  done
+  [ -n "$want" ] && [ -n "$pr" ] && [[ "$scope" =~ ^(full|re-review)$ ]] || die "usage: crew verdict <id> --pass|--fail --pr <n> --scope full|re-review [--spec]"
+  info="$(ghr pr view "$pr" --repo "$ghname" --json number,url,headRefOid,headRefName,state,comments)" || die "no such PR on $ghname: $pr"
+  read -r pr sha url branch < <(jq -r '"\(.number) \(.headRefOid) \(.url) \(.headRefName)"' <<<"$info")
+  [ "$(jq -r .state <<<"$info")" = OPEN ] || die "#$pr isn't open"
+  [ "$(pr_id "$branch")" = "$id" ] || die "#$pr is $branch, not $id"
+  gate="$(job_file gate "$pr-${sha:0:7}")"
+  [ "$(job_get "$gate" status)" = pass ] || die "#$pr's head ${sha:0:7} has no passing gate: it moved since your review started? Review what was gated."
+  g_scope="$(job_get "$gate" scope)"
+  [ "$scope" = re-review ] && [ "$g_scope" = full ] && die "the gate made this a full review ($(jq -r '.scope_why | join("; ")' "$gate")): review all of it, then --scope full"
+  comment="$(jq -r '.comments[-1].body // ""' <<<"$info")"
+  if [ "$want" = fail ]; then
+    grep -qE "Reviewed: *${sha:0:7}" <<<"$comment" || die "FAIL needs your defects comment on #$pr first, its last line 'Reviewed: $sha'"
+    if $spec && ! grep -q '(spec)' <<<"$comment"; then die "--spec, but no defect in your comment is marked (spec)"; fi
+    pr_draft "$pr"
+  fi
+  mkdir -p "$home/verdicts"
+  jq -n --arg sha "$sha" --arg verdict "$want" --arg scope "$scope" --argjson spec "$spec" --argjson at "$(date +%s)" \
+    '{$sha, $verdict, $scope, $spec, $at}' > "$home/verdicts/$pr.json"
+  if [[ "$id" =~ ^F-[0-9]+$ ]]; then
+    state_feature "$id" --arg sha "$sha" --arg v "$want" --argjson spec "$spec" --argjson replans "$(replans "$id")" \
+      '.reviewed = $sha | .verdict = $v | (if $v == "fail" then .attempts += 1 | .spec = $spec | .replans_at_spec = (if $spec then $replans else .replans_at_spec end) else . end)' \
+      || die "couldn't record it on crew-state"
+  fi
+  local kind="(full review)"; [ "$scope" = full ] || kind="(re-review)"
+  if [ "$want" = fail ]; then
+    k="$( [[ "$id" =~ ^F- ]] && state_show "state/$id.json" | jq .attempts || echo 1)"
+    timings_note "[from reviewer] $id FAIL ($k of $replan_every): $url $kind"
+    echo "ATTEMPTS: $k"
+    if $spec; then echo "SPEC: the lead re-plans it"; elif [ $((k % replan_every)) -eq 0 ]; then echo "REPLAN: the lead re-plans it"; fi
+    echo "recorded; the PR is a draft again, and crew tick sends the builder your defects"
+  else
+    job_queue merge "$pr-${sha:0:7}" "$(jq -c --arg id "$id" --arg tier "$(job_get "$gate" tier)" --arg title "$(ghr pr view "$pr" --repo "$ghname" --json title --jq .title)" \
+      '{pr: .number, url, sha: .headRefOid, branch: .headRefName, $id, $tier, $title}' <<<"$info")"
+    timings_note "[from reviewer] $id PASS: $url $kind"
+    echo "recorded; queued for the serial merge$([ "$(job_get "$gate" tier)" = deep ] && echo ", once the whole e2e suite on ${sha:0:7} is green")"
+  fi
+  touch "$home/tick.now"
+}
+replans() { main_file .agent/DECISIONS.md | grep -cE "^[-*#]* *Re-plan $1\\b" || true; } # replans <id>: re-plans of it on main
+
+# --- the merge queue: one PR at a time onto main -----------------------------
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+merge_run() { # merge_run <job file>
+  local f="$1" n sha id tier title branch out e2e why="" new_head
+  n="$(job_get "$f" pr)" sha="$(job_get "$f" sha)" id="$(job_get "$f" id)" tier="$(job_get "$f" tier)"
+  title="$(job_get "$f" title)" branch="$(job_get "$f" branch)" out="${f%.json}.log"
+  # A deep PR merges once the whole suite passed on its head.
+  if [ "$tier" = deep ]; then
+    e2e="$(job_file e2e "pr-${sha:0:7}")"
+    case "$(job_get "$e2e" status)" in
+      pass) ;;
+      fail|crashed) why="the whole e2e suite failed on ${sha:0:7}: $(job_get "$e2e" log)" ;;
+      *) e2e_queue_pr "$n" "$sha" "$(job_get "$f" url)"
+         job_set "$f" --argjson t $(($(date +%s) + 60)) '.status = "queued" | .not_before = $t' || true
+         return ;;
+    esac
+  fi
+  if [ -z "$why" ]; then
+    local wf="${f%.json}.why"; rm -f "$wf"
+    (
+      stop() { echo "$*" > "$wf"; exit 1; }
+      lock_take merge 900 || stop "the merge lock stayed busy"
+      trap 'lock_drop merge' EXIT
+      eval "$(crew_env merge)" || stop "no crew environment"
+      [ "$(ghr pr view "$n" --repo "$ghname" --json state,headRefOid --jq '"\(.state) \(.headRefOid)"')" = "OPEN $sha" ] \
+        || stop "it changed since its review (closed, or a new push)"
+      if ! { helper_wt merge && cd "$home/wt-merge" && git fetch --quiet origin "$default" "pull/$n/head"; }; then stop "couldn't fetch it"; fi
+      new_head="$sha"
+      if ! git merge-base --is-ancestor "origin/$default" "$sha"; then
+        echo "== rebase on $default"
+        git checkout --quiet --force -B "$branch" "$sha" || stop "couldn't check it out"
+        if ! git rebase --quiet "origin/$default"; then
+          local conflict; conflict="$(git diff --name-only --diff-filter=U | join5)"
+          git rebase --abort || true
+          stop "a conflict with $default: $conflict"
+        fi
+        new_head="$(git rev-parse HEAD)"
+        { write_env merge && project_install; } || stop "the install failed after the rebase"
+        # The push runs the repo's pre-push hook (the smoke e2e, in agent-kit's
+        # layout); a repo without one gets the smoke tests here.
+        if ! grep -qE '^pre-push:' lefthook.yml 2>/dev/null && has_script e2e:smoke; then
+          echo "== smoke e2e"; pnpm e2e:smoke || stop "the smoke tests failed after the rebase"
+        fi
+        echo "== push"
+        git push --quiet --force-with-lease="$branch:$sha" origin "HEAD:refs/heads/$branch" || stop "the push after the rebase failed (its hook, or a new push)"
+        sleep 5 # GitHub takes a moment to see the new head
+      fi
+      echo "== merge"
+      ghr pr merge "$n" --repo "$ghname" --squash --match-head-commit "$new_head" --subject "$title (#$n)" >/dev/null \
+        || stop "GitHub didn't merge it"
+      git fetch --quiet origin "$default"
+      if [[ "$id" =~ ^F-[0-9]+$ ]]; then state_feature "$id" '.passes = true' || echo "merged, but passes isn't on crew-state yet"; fi
+      state_log "merge | $id | #$n merged at $(git rev-parse --short "origin/$default")" || true
+      # main's code is the head the whole suite passed on: e2e-green moves with it.
+      if [ "$tier" = deep ] && [ "$new_head" = "$sha" ]; then state_green "$(git rev-parse "origin/$default")" || true; fi
+      git checkout --quiet --detach "origin/$default"
+      echo "== done"
+    ) > "$out" 2>&1
+    if [ "$(last_step "$out")" != "done" ]; then why="$(cat "$wf" 2>/dev/null || echo "it stopped (see the log)")"; fi
+  fi
+  if [ -z "$why" ]; then
+    log "merge: #$n ($id) merged"
+    job_done "$f" pass
+  else
+    eval "$(crew_env merge)"
+    pr_draft "$n"
+    ghr pr comment "$n" --repo "$ghname" --body "crew couldn't merge this after its review passed: $why. Log: $out" >/dev/null 2>&1 || true
+    log "merge: #$n ($id) not merged: $why"
+    job_done "$f" fail --arg why "$why" '.why = $why'
+  fi
+}
+
+# --- crew tick: the crew's routing, by script -------------------------------
+# The crew's routing, as a script: each minute and at once on a report or a
+# finished job, with no tokens. It wakes the lead only for
+# judgment (lead_event), with each event as a [from crew] line.
+# lead_event <key> <line>: queued for the lead, once per key.
+lead_event() {
+  grep -qxF "$1" "$home/lead-sent" 2>/dev/null && return 0
+  grep -q "^$1	" "$home/lead-queue" 2>/dev/null && return 0
+  printf '%s\t%s\n' "$1" "$2" >> "$home/lead-queue"
+}
+# owner_recent: the owner wrote to the lead in the last 15 minutes (a wake
+# would clear that conversation).
+owner_recent() {
+  tail -n 300 "$(timings_file "$repo")" 2>/dev/null | jq -s -e --argjson t $(($(date +%s) - 900)) \
+    'any(.[]; .tool == "crew" and .role == "lead" and .event == "start" and .ts > $t and ((.msg // "") | startswith("[from") | not))' >/dev/null 2>&1
+}
+lead_wake() {
+  [ -s "$home/lead-queue" ] || return 0
+  if [ -z "${lead_free:-}" ]; then slot_free lead || return 0; owner_recent && return 0; fi
+  models_from "$home/models"
+  hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-runtime no)" || { log "couldn't wake the lead"; return 0; }
+  hc send "$lead" "$(cut -f2- "$home/lead-queue" | sed 's/^/[from crew] /')" >/dev/null
+  cut -f1 "$home/lead-queue" >> "$home/lead-sent"
+  log "woke the lead: $(cut -f2- "$home/lead-queue" | cut -c1-60 | paste -sd ';' -)"
+  : > "$home/lead-queue"
+  jq -n --argjson at "$(date +%s)" '{slice: "lead-runtime", $at}' > "$home/slots/lead.json"
+}
+# The reports in the inbox: most need nothing (a PR's state shows it was
+# ready; a question file shows the question); stuck and the final pass go to
+# the lead.
+tick_inbox() {
+  local f line id
+  shopt -s nullglob
+  for f in "$home"/inbox/*; do
+    line="$(cat "$f")"; rm -f "$f"
+    case "$line" in
+      *" ready: "*|*" question: "*) continue ;;
+      *"FINAL PASS OK"*) git -C "$repo" rev-parse "origin/$default" > "$home/final-pass" ;;
+      *" stuck: "*) id="$(task_id "$line")"; if [[ "$id" =~ ^F-[0-9]+$ ]]; then mkdir -p "$home/stuck"; touch "$home/stuck/$id"; fi ;;
+    esac
+    lead_event "report-${f##*/}" "REPORT $line"
+  done
+  shopt -u nullglob
+}
+# A plan/ or lead/ PR that's ready: merged now, by script.
+tick_bookkeeping() {
+  local n url head why
+  while read -r n url head; do
+    [ -n "$n" ] || continue
+    lock_free merge || return 0
+    if why="$(merge_pr "$url" 2>&1)"; then log "$why"
+    else lead_event "merge-$n-$head" "MERGE REFUSED $url: $(tail -n 3 <<<"$why" | paste -sd ' ' -)"; fi
+  done < <(jq -r '.[] | select((.headRefName | test("^(plan|lead)/")) and (.isDraft | not)) | "\(.number) \(.url) \(.headRefOid)"' <<<"$1")
+}
+# Each ready feat/ or fix/ PR's head goes through the gate once; one whose
+# head failed it is a draft again.
+tick_gates() {
+  local n sha branch url f
+  while read -r n sha branch url; do
+    [ -n "$n" ] || continue
+    f="$(job_file gate "$n-${sha:0:7}")"
+    if [ ! -f "$f" ]; then
+      job_queue gate "$n-${sha:0:7}" "$(jq -nc --argjson pr "$n" --arg url "$url" --arg sha "$sha" --arg branch "$branch" --arg id "$(pr_id "$branch")" '{pr: $pr, $url, $sha, $branch, $id}')"
+    elif [ "$(job_get "$f" status)" = fail ]; then
+      pr_draft "$n"
+    fi
+  done < <(jq -r '.[] | select((.headRefName | test("^(feat|fix)/")) and (.isDraft | not)) | "\(.number) \(.headRefOid) \(.headRefName) \(.url)"' <<<"$1")
+}
+# on_slot <text>: the slot (not free) whose task names it, if any.
+on_slot() {
+  local r
+  for r in "${roles[@]:1}"; do
+    slot_free "$r" && continue
+    if jq -e --arg t "$1" '(.task // "") | contains($t)' "$home/slots/$r.json" >/dev/null 2>&1; then echo "$r"; return; fi
+  done
+}
+free_slot() { local r; for r in "$@"; do if slot_free "$r"; then echo "$r"; return; fi; done; } # free_slot <slot>...: the first free one
+# A PR whose head passed the gate and has no verdict yet goes to a free
+# reviewer, on the slice for its scope; a deep one also starts the whole e2e
+# suite on its head, which its merge waits for.
+tick_reviews() {
+  local n sha url f r tier scope id
+  while read -r n sha url; do
+    [ -n "$n" ] || continue
+    f="$(job_file gate "$n-${sha:0:7}")"
+    [ "$(job_get "$f" status)" = pass ] || continue
+    [ "$(jq -r '.sha // empty' "$home/verdicts/$n.json" 2>/dev/null)" != "$sha" ] || continue
+    [ -z "$(on_slot "$url")" ] || continue
+    r="$(free_slot "${reviewers[@]}")"; [ -n "$r" ] || return 0
+    tier="$(job_get "$f" tier)" scope="$(job_get "$f" scope)" id="$(job_get "$f" id)"
+    if [ "$tier" = deep ]; then e2e_queue_pr "$n" "$sha" "$url"; fi
+    send_task "$r" "$([ "$scope" = re-review ] && echo review-delta || echo review-full)" \
+      "REVIEW $url$([ "$tier" = deep ] && echo " DEEP"). $id. Gate: $f" >/dev/null && log "review: #$n ($id, $tier, $scope) to $r"
+  done < <(jq -r '.[] | select((.headRefName | test("^(feat|fix)/")) and (.isDraft | not)) | "\(.number) \(.headRefOid) \(.url)"' <<<"$1")
+}
+# The context the builders' routing reads, as one JSON object.
+build_context() {
+  local prs="$1" feats="$2" n f sha r
+  {
+    echo "$feats"; echo "$prs"
+    # Each open PR's gate at its head, its last merge attempt and its verdict.
+    jq -n '[inputs]' < <(
+      while read -r n sha; do
+        [ -n "$n" ] || continue
+        f="$(job_file gate "$n-${sha:0:7}")"
+        jq -c --argjson n "$n" '{pr: $n, gate: {status, failed_step, log}}' "$f" 2>/dev/null || true
+        f="$(newest "$home"/jobs/merge/"$n"-*.json)"
+        [ -z "$f" ] || jq -c --argjson n "$n" '{pr: $n, merge: {status, why, log, sha}}' "$f" 2>/dev/null || true
+        [ ! -f "$home/verdicts/$n.json" ] || jq -c --argjson n "$n" '{pr: $n, verdict: .}' "$home/verdicts/$n.json"
+      done < <(jq -r '.[] | "\(.number) \(.headRefOid)"' <<<"$prs"))
+    { main_file .agent/DECISIONS.md || true; } | { grep -oE '^[-*#]* *Blocked F-[0-9]+' || true; } | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs]'
+    { main_file .agent/DECISIONS.md || true; } | { grep -oE '^[-*#]* *Re-plan F-[0-9]+' || true; } | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs] | group_by(.) | map({(.[0]): length}) | add // {}'
+    questions_json
+    { ls "$home/stuck" 2>/dev/null || true; } | jq -Rn '[inputs]'
+    { for r in "${builders[@]}"; do slot_free "$r" || jq -r '.id // empty' "$home/slots/$r.json" 2>/dev/null || true; done; } | jq -Rn '[inputs | select(. != "")]'
+  } | jq -n --argjson cap $((${#builders[@]} + 1)) --argjson every "$replan_every" --arg red "$(main_red)" \
+    '[inputs] as [$feats, $prs, $jobs, $blocked, $replans, $questions, $stuck, $active]
+     # Due a re-plan: every <every> failed reviews, or a failed review that
+     # found the spec wrong, with no re-plan since (counted in DECISIONS.md).
+     | [$feats[] | select(.passes | not) | .id as $id | ($replans[$id] // 0) as $r
+        | select((.attempts > 0 and (.attempts % $every) == 0 and $r < (.attempts / $every))
+            or (.spec == true and .verdict == "fail" and $r == (.replans_at_spec // 0))) | $id] as $due
+     | {$feats, $prs, $jobs, $blocked, $replans, $due, $questions, $stuck, $active, $cap, red: (if $red == "" then null else ($red | fromjson) end)}'
+}
+# questions_json: the question files: [{file, id, status, sent}].
+questions_json() {
+  local f
+  shopt -s nullglob
+  for f in "$home"/questions/*.md; do
+    jq -n --arg file "$f" --arg id "$(sed -n 's/.*for: *\([^ ]*\).*/\1/p' "$f" | head -n1)" \
+      --arg status "$(sed -n 's/^status: *//p' "$f" | head -n1)" --arg sent "$(sed -n 's/^sent: *//p' "$f" | head -n1)" \
+      --arg issue "$(sed -n 's/^issue: *#*//p' "$f" | head -n1)" '{$file, $id, $status, $sent, $issue}'
+  done | jq -s .
+  shopt -u nullglob
+}
+# main_red: the last main check, if it failed on main as it is now or since
+# e2e-green, as JSON {sha, log, failing}; nothing if main is fine.
+main_red() {
+  local f; f="$(newest "$home"/jobs/e2e/main-*.json)"
+  [ -n "$f" ] && [ "$(job_get "$f" status)" = fail ] || return 0
+  jq -c '{sha, log, failing}' "$f"
+}
+# The builders' routing, in jq over build_context: their next task, or null.
+#   1. main's whole e2e suite is red, and no fix/ PR is on it yet
+#   2. failing work: a draft PR whose gate, review or merge failed (or that its
+#      builder left), and answered questions; oldest PR update first
+#   3. a new feature: the first ready one by priority, while fewer than <cap>
+#      feat/ PRs are open, and only alongside other work if every one of them
+#      is parallel_ok with touches that don't overlap the candidate's
+# Never a feature that's blocked, waiting on a question, due a re-plan,
+# reported stuck, already on a builder, or whose depends_on don't all pass.
+next_build_jq() {
+  cat <<'JQ'
+def fid: (.headRefName | capture("^feat/(?<id>F-[0-9]+)$").id) // .headRefName;
+def overlap($a; $b): ($a | rtrimstr("/")) as $x | ($b | rtrimstr("/")) as $y
+  | $x == $y or ($x | startswith($y + "/")) or ($y | startswith($x + "/"));
+def disjoint($a; $b): ($a.touches // []) as $p | ($b.touches // []) as $q
+  | ($p | length) > 0 and ($q | length) > 0 and all($p[]; . as $x | all($q[]; overlap($x; .) | not));
+. as $c
+| ($c.feats | map({(.id): .}) | add // {}) as $f
+| [$c.feats[] | select(.passes) | .id] as $done
+| def jobs($n): [$c.jobs[] | select(.pr == $n)] | add // {};
+  def due($id): $c.due | index($id) != null;
+  def replanning($id): any($c.prs[]; .headRefName == "plan/replan-\($id)");
+  def waiting($id): any($c.questions[]; .id == $id and .status != "answered");
+  def active($id): any($c.active[]; . == $id);
+  def free($id): (active($id) | not) and ($c.stuck | index($id) | not) and (
+      ($id | test("^F-") | not) or (
+        ($c.blocked | index($id) | not) and (waiting($id) | not) and (due($id) | not) and (replanning($id) | not)
+        and (($f[$id].passes // false) | not) and all(($f[$id].depends_on // [])[]; . as $d | $done | index($d))));
+first(
+  # 1. main red
+  ( select($c.red != null and (any($c.prs[]; .headRefName | startswith("fix/main-e2e")) | not)
+      and (any($c.active[]; startswith("fix/main-e2e")) | not))
+    | {slice: "build-new", id: "fix/main-e2e-\($c.red.sha[:7])", task: "BUILD fix/main-e2e-\($c.red.sha[:7]): main's whole e2e suite is RED at \($c.red.sha[:7]). Failing: \($c.red.failing // "see the log"). Suspects: the commits since e2e-green (crew agent status). Log: \($c.red.log)"} ),
+  # 2. answered questions, then failing PRs, the longest-waiting first
+  ( $c.questions[] | select(.status == "answered" and .sent == "" and .id != "") | .file as $file | .id as $id
+    | select(free($id))
+    | {slice: (if any($c.prs[]; fid == $id) then "build-fix" else "build-new" end), id: $id, file: $file, task: "BUILD \($id). Answers: \($file)"} ),
+  ( [$c.prs[] | select(.isDraft and (.headRefName | test("^(feat|fix)/")))] | sort_by(.updatedAt)[]
+    | fid as $id | jobs(.number) as $j | .headRefOid as $head
+    | select(free($id))
+    | (if $j.gate.status == "fail" then "Gate failed on \($j.gate.failed_step): \($j.gate.log)"
+       elif $j.merge.status == "fail" and $j.merge.sha == $head then "Merge failed: \($j.merge.why). Log: \($j.merge.log)"
+       elif $j.verdict.verdict == "fail" and $j.verdict.sha == $head then "Review failed: fix the defects in the PR's last review comment"
+       else "Carry on with the PR (its builder stopped before marking it ready)" end) as $why
+    | {slice: "build-fix", id: $id, task: "BUILD \($id). \(.url). \($why)"} ),
+  # 3. a new feature
+  ( ([$c.prs[] | select(.headRefName | startswith("feat/")) | fid] + [$c.active[] | select(test("^F-"))] | unique) as $busy
+    | select(([$c.prs[] | select(.headRefName | startswith("feat/"))] | length) < $c.cap)
+    | [$c.feats[] | select(.id as $id | free($id) and (any($c.prs[]; fid == $id) | not))] | sort_by(.priority)[]
+    | . as $x
+    | select(($busy | length) == 0 or ($x.parallel_ok and all($busy[]; ($f[.] // {parallel_ok: false}) as $y | $y.parallel_ok and disjoint($x; $y))))
+    | {slice: "build-new", id: .id, task: "BUILD \(.id)"} )
+) // null
+JQ
+}
+tick_builds() { # tick_builds <context>
+  local r ctx="$1" next id slice task file
+  for r in "${builders[@]}"; do
+    slot_free "$r" || continue
+    next="$(jq -c "$(next_build_jq)" <<<"$ctx")" || { log "build routing failed"; return 0; }
+    [ "$next" != null ] && [ -n "$next" ] || return 0
+    read -r id slice < <(jq -r '"\(.id) \(.slice)"' <<<"$next")
+    task="$(jq -r .task <<<"$next")" file="$(jq -r '.file // empty' <<<"$next")"
+    send_task "$r" "$slice" "$task" >/dev/null || continue
+    if [ -n "$file" ]; then echo "sent: $(date -Is)" >> "$file"; fi
+    # The next builder sees this one's task as taken.
+    ctx="$(jq --arg id "$id" --arg file "$file" '.active += [$id] | (.questions[] | select(.file == $file) | .sent) |= "now"' <<<"$ctx")"
+    log "build: $id ($slice) to $r"
+  done
+}
+# The main check: every 3 merges since e2e-green, the whole suite on main.
+tick_main_check() {
+  local green main n
+  main="$(git -C "$repo" rev-parse "origin/$default")"
+  green="$(state_show e2e-green | tr -d '[:space:]' || true)"
+  [ "$green" != "$main" ] || return 0
+  if [ -n "$green" ] && git -C "$repo" cat-file -e "$green^{commit}" 2>/dev/null; then n="$(git -C "$repo" rev-list --count "$green..$main")"
+  else n="$(state_show PROGRESS.md | grep -c ' | merge | ' || true)"; fi
+  [ "$n" -ge 3 ] || return 0
+  job_queue e2e "main-${main:0:7}" "$(jq -nc --arg sha "$main" --arg url "https://github.com/$ghname/tree/${main:0:7}" '{what: "main", $sha, $url}')"
+}
+# What only the lead can do: owner questions, re-plans, stalls, repeated
+# failures and the DONE check.
+tick_lead_checks() {
+  local prs="$1" ctx="$2" q file issue k n last idle=1 r
+  # Re-plans due, with no re-plan PR open.
+  jq -r '. as $c | $c.feats[] | .id as $id | select($c.due | index($id)) | ($c.replans[$id] // 0) as $r
+    | select($c.blocked | index($id) | not)
+    | select(any($c.prs[]; .headRefName == "plan/replan-\($id)") | not)
+    | "\($id) \(.attempts) \($r) \(if .spec then "SPEC" else "attempts" end)"' <<<"$ctx" \
+  | while read -r k n r q; do
+      lead_event "replan-$k-$n-$r" "RE-PLAN $k ($n failed reviews; $r re-plans so far$([ "$q" = SPEC ] && echo "; the last review says the spec is wrong")). Its PR: $(jq -r --arg b "feat/$k" '.[] | select(.headRefName == $b) | .url' <<<"$prs")"
+    done
+  # Owner questions: new ones, and new comments on their issues.
+  while IFS=$'\t' read -r file issue; do
+    [ -n "$file" ] || continue
+    if [ -z "$issue" ]; then lead_event "q-${file##*/}" "QUESTION $file"
+    else
+      n="$(ghr issue view "$issue" --repo "$ghname" --json comments --jq '.comments | length' 2>/dev/null || echo 0)"
+      [ "$n" -gt 0 ] && lead_event "a-${file##*/}-$n" "ANSWER? $file: issue #$issue has $n comments"
+    fi
+  done < <(jq -r '.questions[] | select(.status == "open") | [.file, .issue] | @tsv' <<<"$ctx")
+  # The gate failing again and again on one PR.
+  while read -r n; do
+    k="$(jobs_with gate fail "$n-" | wc -l | tr -d ' ')"
+    [ "$k" -ge 3 ] && lead_event "repeat-$n-$k" "REPEATED FAILURE: the gate failed $k times on #$n: $(newest "$home"/jobs/gate/"$n"-*.log)"
+  done < <(jq -r '.[] | .number' <<<"$prs")
+  # Anyone at work?
+  for r in "${roles[@]:1}"; do slot_free "$r" || idle=0; done
+  if [ -n "$(jobs_with '*' 'queued|running')" ]; then idle=0; fi
+  # A stall: work left, but nothing moved on main or in a PR for 2 hours.
+  last="$( { git -C "$repo" log -1 --format=%ct "origin/$default"; jq -r '.[].updatedAt | fromdateiso8601' <<<"$prs"; } | sort -n | tail -n1)"
+  if [ "$idle" = 1 ] && [ $(($(date +%s) - last)) -gt 7200 ] && jq -e 'any(.feats[]; (.passes | not))' <<<"$ctx" >/dev/null; then
+    lead_event "stall-$last" "STALL: no commit on $default and no PR change for $(( ($(date +%s) - last) / 3600 )) hours, with work left, and every slot idle"
+  fi
+  # Nothing left to build, review or re-plan: the DONE check.
+  # (A feature waiting on the owner's answer is neither done nor blocked: the
+  # check waits for it.)
+  if [ "$idle" = 1 ] && ! jq -e 'any(.[]; .headRefName | test("^(feat|fix)/"))' <<<"$prs" >/dev/null 2>&1 \
+     && jq -e '. as $c | all($c.feats[]; .passes or (.id as $id | $c.blocked | index($id)))' <<<"$ctx" >/dev/null; then
+    n="$(git -C "$repo" rev-parse --short "origin/$default")"
+    lead_event "done-$n-$(cat "$home/final-pass" 2>/dev/null | cut -c1-7)" "DONE CHECK: $(jq -r '"\([.feats[] | select(.passes)] | length) of \(.feats | length) pass, \(.blocked | length) blocked"' <<<"$ctx"); final pass: $(if [ "$(cat "$home/final-pass" 2>/dev/null)" = "$(git -C "$repo" rev-parse "origin/$default")" ]; then echo "OK on main as it is"; else echo "not yet on main as it is"; fi)"
+  fi
+}
+# One tick. Returns 1 once STATUS on main is DONE or BLOCKED, which ends the
+# tick terminal. One at a time (the tick lock), so a `crew tick` by hand
+# can't dispatch what the loop's tick just did.
+tick() {
+  [ -f "$home/KICKOFF" ] || return 0
+  lock_take tick 0 || return 0
+  local rc=0; tick_pass || rc=$?
+  lock_drop tick
+  return "$rc"
+}
+tick_pass() {
+  local s all prs feats ctx
+  mkdir -p "$home/slots" "$home/jobs"
+  all="$(terminals)"
+  lead_free=""
+  watch_errors "$all"
+  jobs_watch
+  fetch
+  s="$(main_status)"
+  case "$s" in
+    DONE)
+      usage_save
+      if preview_start; then log "stop: STATUS DONE; preview at $(preview_url)"; else log "stop: STATUS DONE; the preview didn't start"; fi
+      return 1 ;;
+    BLOCKED) usage_save; log "stop: STATUS $s"; return 1 ;;
+  esac
+  jobs_work
+  [ -z "$(paused)" ] || return 0
+  prs="$(ghr pr list --repo "$ghname" --state open --json number,url,title,headRefName,headRefOid,isDraft,updatedAt 2>/dev/null)" || { log "skip: couldn't list the PRs"; return 0; }
+  feats="$(features_main)"
+  crew_layout="${crew_layout:-$(layout)}"
+  tick_inbox
+  tick_bookkeeping "$prs"
+  tick_gates "$prs"
+  tick_reviews "$prs"
+  ctx="$(build_context "$prs" "$feats")"
+  tick_builds "$ctx"
+  tick_main_check
+  tick_lead_checks "$prs" "$ctx"
+  jobs_work
+  lead_wake
+}
+# The tick terminal's program, logged on screen: a tick each minute, and at
+# once when a report or a finished job pokes it (tick.now).
+tick_loop() {
+  local last=0
+  log_echo=1
+  log "tick for $repo: the crew's routing, each minute and on each report, once the goal is agreed"
+  while :; do
+    if [ -f "$home/tick.now" ] || [ $(($(date +%s) - last)) -ge 60 ]; then
+      rm -f "$home/tick.now"; last="$(date +%s)"
+      tick || break
+    fi
+    sleep 5
+  done
+  log "tick ended"
+}
+
+# --- status, serve, remove ----------------------------------------------
 features_main() { with_state "$(main_file "$features" || echo '[]')" "$(states_main)"; } # main's features, with review state (after a fetch)
 summary() { # one line: STATUS, passing, retrying
   local s all
@@ -933,10 +1757,11 @@ status_one() {
   if preview_running; then ui_kv preview "$(preview_url) (main$([ ! -f "$home/preview.seeded" ] || echo ", demo data"))"
   else ui_kv preview "off (crew preview $repo)"; fi
   agents="$(terminals)"
-  st="$(jq -r --arg n "$slug-heartbeat" 'if any(.[]; .name == $n) then "running" else "off" end' <<<"$agents")"
-  ui_kv heartbeat "$(ui_state "$st"); last: $(tail -n1 "$home/heartbeat.log" 2>/dev/null || echo never)"
-  ui_kv ports "from $base (role n: web $base+10n, api +1)"
+  st="$(jq -r --arg n "$slug-tick" 'if any(.[]; .name == $n) then "running" else "off" end' <<<"$agents")"
+  ui_kv tick "$(ui_state "$st"); last: $(tail -n1 "$home/heartbeat.log" 2>/dev/null || echo never)"
+  ui_kv ports "from $base (slot n: web $base+10n, api +1)"
   if [ -f "$home/models" ]; then models_from "$home/models"; ui_kv models "$(models_line)"; fi
+  ui_kv jobs "$(jq -rs 'if length == 0 then "none yet" else group_by(.kind) | map("\(.[0].kind): \(map(select(.status == "running")) | length) running, \(map(select(.status == "queued")) | length) queued") | join("; ") end' "$home"/jobs/*/*.json 2>/dev/null || echo "none yet")"
   echo
   local -A state
   while IFS=$'\t' read -r r st; do state[$r]="$st"; done < <(jq -r --arg p "$slug-" '.[] | [(.name | ltrimstr($p)), .status // "starting"] | @tsv' <<<"$agents")
@@ -998,14 +1823,14 @@ limit_reset() {
 set_pause() { mkdir -p "$cfg"; echo "$1" > "$cfg/pause"; pauses_log pause "$1"; } # set_pause <until>
 tell_owner() { # tell_owner <role> <error>: an issue
   local title="crew: the $1 is stopped: $2" body
-  body="The $1 on this repo's crew stopped with this error, and didn't get going again on its own:"$'\n\n'"    $2"$'\n\n'"Its terminal is $slug-$1, in the crew's space in the Herdr app. Once it's fixed (for an expired login, \`/login\` in any Claude Code), the next heartbeat carries on."
+  body="The $1 on this repo's crew stopped with this error, and didn't get going again on its own:"$'\n\n'"    $2"$'\n\n'"Its terminal is $slug-$1, in the crew's space in the Herdr app. Once it's fixed (for an expired login, \`/login\` in any Claude Code), the next tick carries on."
   ghr issue create --repo "$ghname" --title "$title" --body "$body" --label needs-decision </dev/null >/dev/null 2>&1 \
     || ghr issue create --repo "$ghname" --title "$title" --body "$body" </dev/null >/dev/null 2>&1 \
     || { log "couldn't open an issue for the $1's error: $2"; return 0; }
   log "issue opened: the $1 is stopped: $2"
 }
 # watch_errors <terminals JSON>: each crewmate in error. Sets lead_free once the
-# lead's usage limit has reset (the heartbeat then wakes it).
+# lead's usage limit has reset (the tick then wakes it, if it has events).
 watch_errors() {
   local role st e kind text reset until was now state
   now="$(date +%s)"
@@ -1044,77 +1869,6 @@ watch_errors() {
     esac
   done < <(jq -r --arg s "$slug-" '.[] | select(.name | startswith($s)) | [(.name | ltrimstr($s)), .status // "starting"]
     | select(.[0] | IN($ARGS.positional[])) | @tsv' --args "${roles[@]}" <<<"$1")
-}
-
-# What the lead routes on: main, the open PRs, each crewmate's state and the
-# questions' states, as one hash.
-route_state() { # route_state <terminals JSON>
-  { git -C "$home/wt-lead" rev-parse "origin/$default"
-    ghr pr list --repo "$ghname" --state open --json number,isDraft,headRefOid --jq '.[] | "\(.number) \(.isDraft) \(.headRefOid)"' 2>/dev/null || echo "no PR list"
-    jq -r '.[] | "\(.name) \(.status // "starting" | if . == "done" then "idle" else . end)"' <<<"$1" | sort
-    grep -h '^status:' "$home"/questions/*.md 2>/dev/null || true
-  } | git hash-object --stdin
-}
-# One heartbeat: clear the lead and send it HEARTBEAT, if it's due. Returns 1
-# once STATUS on main is DONE or BLOCKED, which ends the heartbeat terminal.
-heartbeat() {
-  local s st until fp lead_free=""
-  [ -f "$home/KICKOFF" ] || return 0
-  local all; all="$(terminals)"
-  watch_errors "$all"
-  until="$(paused)"
-  if [ -n "$until" ]; then log "skip: paused $until"; return 0; fi
-  st="$(jq -r --arg n "$lead" '.[] | select(.name == $n) | .status // "starting"' <<<"$all")"
-  [ -z "$lead_free" ] || st=idle # stopped by a usage limit that has reset: the HEARTBEAT wakes it
-  case "$st" in
-    idle|done) ;;
-    "") log "skip: no lead running"; return 0 ;;
-    *) log "skip: lead is $st"; return 0 ;;
-  esac
-  fetch
-  s="$(main_status)"
-  case "$s" in
-    DONE)
-      usage_save
-      # The owner's look at the finished app: the preview of main.
-      if preview_start; then log "stop: STATUS DONE; preview at $(preview_url)"; else log "stop: STATUS DONE; the preview didn't start"; fi
-      return 1 ;;
-    BLOCKED) usage_save; log "stop: STATUS $s"; return 1 ;;
-  esac
-  # Nothing new since the last HEARTBEAT: the lead would route the same way.
-  # It still gets one every 2 hours, for its check on a stalled run.
-  fp="$(route_state "$all")"
-  if [ -z "$lead_free" ] && [ "$fp" = "$(cat "$home/last-beat" 2>/dev/null)" ] && [ -n "$(find "$home/last-beat" -mmin -120)" ]; then
-    log "skip: nothing new to route"; return 0
-  fi
-  echo "$fp" > "$home/last-beat"
-  hc_clear "$lead"
-  hc send "$lead" HEARTBEAT >/dev/null
-  log "HEARTBEAT sent"
-}
-# The heartbeat pane's program, logged on screen: each minute, the records
-# waiting (crew record); every 10 minutes a heartbeat, and one a minute after a
-# pause with a time ends, so work resumes when a usage limit resets.
-beat_wait() {
-  local until s
-  until="$(cat "$cfg/pause" 2>/dev/null || true)"
-  if ! [[ "$until" =~ ^[0-9]{4}- ]] || ! s="$(date -u -d "${until}Z" +%s 2>/dev/null)"; then echo 600; return; fi
-  s=$((s - $(date +%s) + 60))
-  if [ "$s" -gt 0 ] && [ "$s" -lt 600 ]; then echo "$s"; else echo 600; fi
-}
-heartbeat_loop() {
-  local next
-  log_echo=1
-  log "heartbeat for $repo: every 10 minutes once the goal is agreed, waking the lead when there's something new"
-  next=$(($(date +%s) + $(beat_wait)))
-  while sleep 60; do
-    clerk_work
-    gate_work
-    [ "$(date +%s)" -ge "$next" ] || continue
-    heartbeat || break
-    next=$(($(date +%s) + $(beat_wait)))
-  done
-  log "heartbeat ended"
 }
 
 serve() { # serve <port> [<https port>]
@@ -1223,10 +1977,11 @@ preview_cmd() { # preview_cmd [--stop|--reset]
 # project's apps/api/scripts/pg-db.ts), worktrees, folder and port block. Refuses while it runs, or while a worktree holds work
 # that isn't on GitHub. The repo, its branches and PRs are left alone.
 remove() {
-  local r wt
+  local wt
   ! running || die "the crew on $repo is running; crew stop $repo first"
-  for r in "${roles[@]}"; do
-    wt="$home/wt-$r"
+  # Every worktree in the crew folder: the slots', the helpers', and any an
+  # older crew left (wt-planner, wt-clerk, wt-builder).
+  for wt in "$home"/wt-*; do
     [ -d "$wt" ] || continue
     [ -z "$(git -C "$wt" status --porcelain)" ] || die "$wt has uncommitted changes"
     [ -z "$(git -C "$wt" rev-list HEAD --not --remotes)" ] || die "$wt has commits that aren't pushed"
@@ -1234,8 +1989,8 @@ remove() {
   ports_down
   preview_stop
   preview_drop
-  for r in "${roles[@]}" "${helpers[@]}"; do
-    [ ! -d "$home/wt-$r" ] || drop_worktree "$home/wt-$r"
+  for wt in "$home"/wt-*; do
+    [ ! -d "$wt" ] || drop_worktree "$wt"
   done
   rm -rf "$home"
   sed -i "/^$slug /d" "$cfg/ports"
@@ -1243,16 +1998,20 @@ remove() {
   ui_hint "The repo, its branches and PRs are untouched."
 }
 
-# crew start|resume [<repo>] [--model <role>=<model>]...
-target=""
+# crew start|resume [<repo>] [--model <role>=<model>]... [--builders <n>] [--reviewers <n>]
+target="" want_slots=""
 start_args() {
+  local b="" r=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --model|--model=*) take_model "$@"; shift "$took" ;;
+      --builders) b="${2:?--builders needs a number}"; shift 2 ;;
+      --reviewers) r="${2:?--reviewers needs a number}"; shift 2 ;;
       -*) die "unknown option $1 (crew help)" ;;
       *) [ -z "$target" ] || die "one repo at a time"; target="$1"; shift ;;
     esac
   done
+  if [ -n "$b$r" ]; then want_slots="${b:-2} ${r:-1}"; fi
 }
 
 # --- crew adopt: an existing repo --------------------------------------------
@@ -1364,11 +2123,14 @@ case "$cmd" in
   agent) agent_cmd "$@" ;;
   merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
   gate) load "${CREW_REPO:-.}"; gate_cmd "$@" ;;
-  record) load "${CREW_REPO:-.}"; record_cmd "$@" ;;
+  verdict) load "${CREW_REPO:-.}"; verdict_cmd "$@" ;;
+  report) load "${CREW_REPO:-.}"; report_cmd "$@" ;;
+  ask) load "${CREW_REPO:-.}"; ask_cmd "$@" ;;
+  e2e) e2e_cmd "$@" ;;
   # From the lead's terminal, whose launcher sets these: no load, no git.
-  send) slug="${CREW_SLUG:?crew send runs in a crew lead terminal}" home="${CREW_HOME:?}"; send_task "$@" ;;
-  heartbeat) load "${1:?}"; heartbeat || true ;;
-  heartbeat-loop) load "${1:?}"; heartbeat_loop ;;
+  send) load "${CREW_REPO:?crew send runs in a crew terminal}"; send_task "$@" ;;
+  tick) load "${1:?usage: crew tick <repo>}"; tick || true ;;
+  tick-loop) load "${1:?}"; tick_loop ;;
   serve) serve "$@" ;;
   preview) load "${1:?usage: crew preview <repo> [--stop|--reset]}"; shift; preview_cmd "$@" ;;
   preview-run) load "${1:?}"; preview_run ;;

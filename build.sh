@@ -5,7 +5,7 @@
 # <out>/share/agent-tools:
 #   herdr-wt   (no data)
 #   team       roles/          the prompt slices; team composes each with the preamble
-#   crew       crew-roles/     each role's prompt: the preamble, then the role
+#   crew       crew-roles/     the prompt slices; crew composes each with the preamble and the crew's facts
 #              crew-settings/  each role's Claude Code settings (crew/settings.sh)
 #   reka       reka-roles/     ux's prompt
 #              design-format.md  the .design/ format its agents write
@@ -64,9 +64,8 @@ for t in "${tools[@]}"; do
       tool team "$here/team" "$version" "AGENT_TEAM_ROLES=$share/roles"
       ;;
     crew)
-      mkdir -p "$data/crew-roles" "$data/crew-settings"
-      for r in lead planner builder reviewer; do
-        { cat "$here/crew/roles/preamble.md"; echo; cat "$here/crew/roles/$r.md"; } > "$data/crew-roles/$r.md"
+      mkdir -p "$data/crew-roles" "$data/crew-settings" && cp -R "$here/crew/roles/." "$data/crew-roles/"
+      for r in lead builder reviewer; do
         bash "$here/crew/settings.sh" "$r" > "$data/crew-settings/$r.json"
       done
       tool crew "$here/crew/crew" "$version" "CREW_ROLES=$share/crew-roles" "CREW_SETTINGS=$share/crew-settings"

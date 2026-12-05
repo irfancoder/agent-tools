@@ -5,9 +5,10 @@
 # only run from a terminal in the Herdr app.
 #   team   a lead (it plans) plus builder and reviewer; you paste a ticket into
 #          the lead (human in the loop). Roles in ./roles.
-#   crew   a self-driving lead, planner, builder and reviewer on an agent-kit
+#   crew   a self-driving lead, builder pool and reviewer pool on an agent-kit
 #          project: you agree a goal with the lead and it runs to DONE or
-#          BLOCKED on its own, woken by a heartbeat. Roles in ./crew/roles.
+#          BLOCKED on its own, routed by crew tick (a script). Prompt slices in
+#          ./crew/roles.
 #   reka   one ux agent: you agree a UX plan, lock a concept on impeccable's
 #          decision page, approve a standalone prototype, and get a .design/
 #          handoff to build from. Its prompt in ./reka/roles; the format in

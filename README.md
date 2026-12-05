@@ -85,13 +85,20 @@ crew new my-app --start      # a new agent-kit project, on GitHub, with a crew o
 crew adopt                   # or bring an existing repo into agent-kit's layout
 ```
 
-Agree the goal with the lead, then leave it. The crew plans, builds, reviews and merges feature by feature, and a heartbeat every 10 minutes keeps it moving.
+Agree the goal with the lead, then leave it. The lead writes the plan, then a pool of builders (two by default) and a reviewer build, review and merge it feature by feature. `crew tick`, a script and not a model, routes the work each minute and on every report:
+
+- It runs each ready PR's **gate**: check-features, the hooks or unit tests, and the PR's own e2e specs with the smoke tests. Then it picks the review's tier (fast or deep) and scope (full or re-review).
+- It hands work to idle slots, each in a fresh context on the **prompt slice** for that task (`build-new`, `build-fix`, `review-full`, `review-delta`, `review-final`). Two builders work in parallel only on features marked `parallel_ok` whose `touches` don't overlap.
+- It **merges** passed PRs one at a time. A PR is rebased first if main has moved, and a deep PR waits for the whole e2e suite. On this machine, only one full e2e run happens at a time.
+- It **wakes the lead** only for what needs judgment: your questions, re-plans, stalls, crashes and the DONE check.
+
+Review state, run logs and `e2e-green` live on a `crew-state` branch, so main changes only when real work merges.
 
 A question only you can answer comes to the lead's terminal and also arrives as a `needs-decision` issue. That feature waits for you while the crew carries on with the rest. `crew status` shows every crew, and `crew stop`, `resume` and `pause` control them. `crew help` has the rest.
 
 ## Models and timings
 
-**Models.** Leads, planners and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a FAST review and Opus for a DEEP one (auth, money, migrations, large changes) and the final pass. In `team`, `team pre-review` picks the tier; in `crew`, a reviewer that finds a FAST review is DEEP hands it back. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
+**Models.** Leads and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a fast review and Opus for a deep one (auth, money, migrations, large changes) and the final pass. A script picks the tier: `team pre-review` in team, and crew's gate in crew. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 
