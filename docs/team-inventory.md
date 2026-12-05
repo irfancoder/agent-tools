@@ -8,12 +8,17 @@ went. Sizes are bytes, as `wc -c` counts them.
 
 | File | Before (v0.4.4) | After | Loaded |
 | --- | ---: | ---: | --- |
-| `roles/lead.md` | 12,802 | 7,132 | always (lead) |
+| `roles/preamble.md` | (new) | 231 | always, in front of every slice |
+| `roles/lead.md` | 12,802 | 4,099 | always (lead) |
 | `roles/planner.md` | 8,540 | deleted | was always (planner) |
-| `roles/builder.md` | 8,885 | 3,298 | always (builder) |
-| `roles/reviewer.md` | 11,895 | 3,541 | always (reviewer) |
-| `roles/ui-addon.md` | (new) | 2,242 | only when a ticket touches UI; the agent reads its own section |
-| **Always loaded** | **42,122** | **13,971** | −67% |
+| `roles/builder.md` | 8,885 | split | was always (builder) |
+| `roles/build-new.md` | (new) | 1,301 | builder, from `GO` until its first review |
+| `roles/build-fix.md` | (new) | 991 | builder, fix rounds and ship |
+| `roles/reviewer.md` | 11,895 | split | was always (reviewer) |
+| `roles/review-full.md` | (new) | 1,477 | reviewer, round 1 or a full re-review |
+| `roles/review-delta.md` | (new) | 977 | reviewer, a re-review |
+| `roles/ui-addon.md` | (new) | 946 | appended to a helper's slice only on a UI cycle; the lead reads it on `--ui` |
+| **Loaded at once, largest slices** | **42,122** | **7,570** | −82% (lead 4,330, builder 1,532, reviewer 1,708) |
 | `docs/design-format.md` | 8,966 | 8,966 | not given to team's agents; `team design` enforces the parts they used |
 | Skills: `/code-review` | invoked each review | dropped | the reviewer's own bug hunt replaces it |
 | Skills: `/simplify` | builder, medium+ diffs | builder, diffs over ~300 lines | as invoked |
