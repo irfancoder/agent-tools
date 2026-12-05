@@ -6,9 +6,9 @@ set -euo pipefail
 ui_name=crew
 # shellcheck source=../lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib.sh" # for timings_hooks
-role="${1:?usage: settings.sh <lead|planner|builder|reviewer>}"
+role="${1:?usage: settings.sh <lead|builder|reviewer>}"
 
-# The planner, builder and reviewer run in dontAsk mode: anything not allowed
+# The builders and reviewers run in dontAsk mode: anything not allowed
 # here (or in the repo's own .claude/settings.json) is refused, so nothing
 # waits on an approval. The lead runs in auto mode, so it can put a decision
 # to the owner (AskUserQuestion), and auto mode's classifier judges what isn't
@@ -24,9 +24,9 @@ bash_cmds=()
 with() { local p="$1" w; shift; for w in "$@"; do bash_cmds+=("$p $w"); done; }
 
 allow=(Read Edit Write Glob Grep WebSearch WebFetch Task Agent TodoWrite)
-# The skills the roles run: the reviewer's /code-review, and /impeccable for
-# design work and design reviews. The builder's /simplify is in its extras.
-for k in code-review impeccable; do allow+=("Skill($k)" "Skill($k *)"); done
+# The skills the roles run: /impeccable for design work and its detector.
+# The builder's /simplify is in its extras.
+for k in impeccable; do allow+=("Skill($k)" "Skill($k *)"); done
 # impeccable's own launcher, which its setup (`<skill dir>/scripts/impeccable
 # context`), detect and shot steps run. The skill dir is an absolute path
 # known only at run time (~/.claude/skills on homenix, .agents/skills in a
@@ -43,7 +43,8 @@ with "gh pr" list view create edit ready comment checkout diff close checks
 with "gh issue" view list
 # Talking to crewmates, never starting or ending terminals.
 with hc send ls get read wait
-with crew check-features status pause env agent
+# crew report: the line crew tick reads; crew ask: a question file for the owner.
+with crew check-features status pause env agent report ask
 bash_cmds+=(
   # npm, yarn and bun for adopted repos that use them; they and python3 can run anything, as pnpm can.
   pnpm npx npm yarn bun node python3 ./.agent/init.sh .agent/init.sh
@@ -58,13 +59,14 @@ for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 # (see "Questions for the owner" in the preamble).
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
-  # crew send: the lead hands out tasks, each in a fresh context; crew merge:
-  # it merges the bookkeeping PRs itself; crew gate: it queues a ready PR's checks.
+  # crew send: a task for a slot, in a fresh context, for what crew tick
+  # doesn't route; crew merge: its plan/ and lead/ PRs; crew gate: a PR's checks.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
     allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)" "Bash(crew gate:*)") ;;
   builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
-  reviewer) allow+=("Bash(gh pr merge:*)" "Bash(crew record:*)") ;;
-  planner) ;;
+  # crew verdict records the review and queues the merge; crew e2e is the whole
+  # suite, one run on the machine at a time. Nobody merges a feature by hand.
+  reviewer) allow+=("Bash(crew verdict:*)" "Bash(crew e2e:*)") ;;
   *) echo "settings.sh: unknown role: $role" >&2; exit 1 ;;
 esac
 
@@ -72,7 +74,7 @@ deny=(
   # Not --force-with-lease, which crew hook allows on a feat/ branch.
   "Bash(git push --force)" "Bash(git push --force *)" "Bash(git push -f:*)" "Bash(git push origin main:*)"
   "Bash(git push origin HEAD:main:*)" "Bash(*--no-verify*)"
-  "Bash(gh api:*)" "Bash(gh repo:*)" "Bash(gh secret:*)" "Bash(gh auth:*)" "Bash(sudo:*)"
+  "Bash(gh pr merge:*)" "Bash(gh api:*)" "Bash(gh repo:*)" "Bash(gh secret:*)" "Bash(gh auth:*)" "Bash(sudo:*)"
   "Bash(hc run:*)" "Bash(hc kill:*)" "Bash(hc rm:*)" "Bash(hc server:*)"
   "Read(~/.config/crew/**)"
   # The usual env files with secrets in them, but not .env.example (or
