@@ -52,7 +52,7 @@ usage() {
                              (a reviewer) record the review; a pass queues the serial merge
   crew merge <PR>            (the lead) merge a plan/ or lead/ PR, once its .agent/ checks pass
   crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
-  crew e2e [<args>]          the whole e2e suite, one run on this machine at a time
+  crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew tick <repo>           one pass of the crew's routing (its tick terminal runs it each minute)
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
@@ -322,6 +322,10 @@ crew_env() {
   read -r login uid < "$home/identity"
   printf 'export %s=%q\n' CREW_REPO "$repo" CREW_HOME "$home" CREW_SLUG "$slug" CREW_ROLE "$(role_of "$1")" CREW_SLOT "$1" CREW_DEFAULT "$default" \
     GH_TOKEN "$(cat "$tokenfile")" GIT_CONFIG_COUNT 5
+  # Playwright's workers (agent-kit reads PW_WORKERS): 2 for a scoped run (a
+  # builder's own specs, the gate's); the whole suite, one run on the machine
+  # at a time (the e2e lock), takes 4 (full_workers).
+  printf 'export %s=%q\n' PW_WORKERS 2
   printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$1" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
   for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
     url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
@@ -1008,6 +1012,9 @@ merge_pr() { # merge_pr <PR url or number>
 # status: queued, running, pass, fail, or crashed. The watchdog: a running job
 # whose process died, or that ran past its timeout, is killed (with its
 # children) and crashed, and runs once more; a second crash wakes the lead.
+# Playwright's workers for the whole e2e suite (crew_env's PW_WORKERS, 2, is
+# for scoped runs). The e2e lock keeps it to one such run on the machine.
+full_workers=4
 job_timeout() { case "$1" in gate) echo 900 ;; e2e) echo 5400 ;; *) echo 1800 ;; esac; }
 job_file() { echo "$home/jobs/$1/$2.json"; } # job_file <kind> <key>
 job_get() { jq -r --arg k "$2" '.[$k] // empty' "$1" 2>/dev/null || true; } # job_get <file> <field>
@@ -1077,10 +1084,13 @@ jobs_work() {
   done
 }
 # in_wt <helper> <ref...>: cd to its worktree, at that commit, with the crew's
-# environment (for gh and pushes), its .env and the project installed.
+# environment (for gh and pushes), its .env and the project installed. Nothing
+# listens on its ports then: e2e reuses an app that answers there, which would
+# be an older commit's.
 in_wt() {
   local h="$1" sha="$2"; shift 2
   eval "$(crew_env "$h")" || return 1
+  kill_listeners "$(port_of "$h" web)" "$(port_of "$h" api)"
   helper_wt "$h" && cd "$home/wt-$h" && git fetch --quiet origin "$default" "$@" \
     && git checkout --quiet --force --detach "$sha" && write_env "$h" && project_install
 }
@@ -1263,7 +1273,7 @@ e2e_run() { # e2e_run <job file>
     echo "== checkout"
     local -a ref=(); [ "$what" = main ] || ref=("pull/$(job_get "$f" pr)/head")
     in_wt e2e "$sha" "${ref[@]}" || exit 1
-    if has_script e2e; then echo "== whole e2e suite"; pnpm e2e || exit 1
+    if has_script e2e; then echo "== whole e2e suite"; PW_WORKERS="$full_workers" pnpm e2e || exit 1
     else echo "== no e2e suite (package.json has no e2e script)"; fi
     echo "== done"
   ) > "$out" 2>&1
@@ -1282,7 +1292,7 @@ e2e_cmd() { # crew e2e [<args>]: pnpm e2e in this checkout, holding the e2e lock
   echo "waiting for the machine's e2e slot..." >&2
   lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
   trap 'lock_drop e2e' EXIT
-  pnpm e2e "$@"
+  PW_WORKERS="$full_workers" pnpm e2e "$@"
 }
 
 # --- crew verdict: a review, recorded; a pass goes to the merge queue --------
