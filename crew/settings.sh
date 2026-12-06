@@ -44,12 +44,16 @@ with "gh issue" view list
 # Talking to crewmates, never starting or ending terminals.
 with hc send ls get read wait
 # crew report: the line crew tick reads; crew ask: a question file for the owner.
-with crew check-features status pause env agent report ask
+with crew check-features status pause env agent report ask dev
+# Its own dev servers: crew dev runs them as a background task, and TaskStop
+# (KillShell, its older name) ends one. kill and lsof are for a stray server
+# on the slot's own ports; the preamble keeps them to those.
+allow+=(TaskStop KillShell TaskOutput)
 bash_cmds+=(
   # npm, yarn and bun for adopted repos that use them; they and python3 can run anything, as pnpm can.
   pnpm npx npm yarn bun node python3 ./.agent/init.sh .agent/init.sh
   cd ls cat head tail wc grep rg find jq mkdir cp mv echo
-  date test sort diff "chmod +x" pwd touch
+  date test sort diff "chmod +x" pwd touch kill lsof ps
 )
 with curl http://localhost http://127.0.0.1
 with "curl -s" http://localhost http://127.0.0.1
