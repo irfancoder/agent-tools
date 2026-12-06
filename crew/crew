@@ -53,7 +53,7 @@ usage() {
                              (a reviewer) record the review; a pass queues the serial merge
   crew merge <PR>            (the lead) merge a plan/ or lead/ PR, once its .agent/ checks pass
   crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
-  crew e2e [<args>]          the whole e2e suite, one run on this machine at a time
+  crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
                              task so its session tracks it (wait: until it answers; stop: free the ports)
@@ -1171,7 +1171,9 @@ jobs_work() {
   done
 }
 # in_wt <helper> <ref...>: cd to its worktree, at that commit, with the crew's
-# environment (for gh and pushes), its .env and the project installed.
+# environment (for gh and pushes), its .env and the project installed. Nothing
+# listens on its ports then: e2e reuses an app that answers there, which would
+# be an older commit's.
 in_wt() {
   local h="$1" sha="$2"; shift 2
   eval "$(crew_env "$h")" || return 1
@@ -1358,7 +1360,7 @@ e2e_run() { # e2e_run <job file>
     echo "== checkout"
     local -a ref=(); [ "$what" = main ] || ref=("pull/$(job_get "$f" pr)/head")
     in_wt e2e "$sha" "${ref[@]}" || exit 1
-    if has_script e2e; then echo "== whole e2e suite"; pnpm e2e || exit 1
+    if has_script e2e; then echo "== whole e2e suite"; PW_WORKERS="$full_workers" pnpm e2e || exit 1
     else echo "== no e2e suite (package.json has no e2e script)"; fi
     echo "== done"
   ) > "$out" 2>&1
@@ -1377,7 +1379,7 @@ e2e_cmd() { # crew e2e [<args>]: pnpm e2e in this checkout, holding the e2e lock
   echo "waiting for the machine's e2e slot..." >&2
   lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
   trap 'lock_drop e2e' EXIT
-  pnpm e2e "$@"
+  PW_WORKERS="$full_workers" pnpm e2e "$@"
 }
 
 # --- crew verdict: a review, recorded; a pass goes to the merge queue --------
@@ -2010,30 +2012,30 @@ usage_save() { # at DONE or BLOCKED: the run's usage, in the crew folder
 }
 
 # --- crew metrics: gate, e2e, merge, review, routing & pause diagnostics -----
-# Pure jq aggregation over jobs/*/*.json, tasks.jsonl, wakes.jsonl, verdicts,
+# Pure jq aggregation over jobs/*/*.json, tasks.jsonl, wakes.jsonl,
 # crew-state and heartbeat.log. Use --json for machine-readable output.
 metrics_json() {
-  local feats gates e2es merges tasks wakes verdicts pauses
+  local pauses
   fetch
-  feats="$(features_main)"
-  gates="$(jq -s '.' "$home"/jobs/gate/*.json 2>/dev/null || echo '[]')"
-  e2es="$(jq -s '.' "$home"/jobs/e2e/*.json 2>/dev/null || echo '[]')"
-  merges="$(jq -s '.' "$home"/jobs/merge/*.json 2>/dev/null || echo '[]')"
-  verdicts="$(jq -s '.' "$home"/verdicts/*.json 2>/dev/null || echo '[]')"
-  tasks="$(jq -s '.' "$home/tasks.jsonl" 2>/dev/null || echo '[]')"
-  wakes="$(jq -s '.' "$home/wakes.jsonl" 2>/dev/null || echo '[]')"
   pauses="$(grep -c 'usage limit (' "$home/heartbeat.log" 2>/dev/null || true)"
+  # Files, not --argjson: one argument over 128 KiB fails on Linux, and
+  # tasks.jsonl grows with every task. A missing or half-written file is [].
+  slurp() { jq -s . "$@" 2>/dev/null || echo '[]'; }
   jq -n \
     --arg slug "$slug" --arg repo "$repo" --argjson now "$(date +%s)" \
-    --argjson feats "$feats" --argjson gates "$gates" --argjson e2es "$e2es" \
-    --argjson merges "$merges" --argjson verdicts "$verdicts" \
-    --argjson tasks "$tasks" --argjson wakes "$wakes" --argjson rate_limits "${pauses:-0}" '
+    --slurpfile feats <(features_main) \
+    --slurpfile gates <(slurp "$home"/jobs/gate/*.json) --slurpfile e2es <(slurp "$home"/jobs/e2e/*.json) \
+    --slurpfile merges <(slurp "$home"/jobs/merge/*.json) \
+    --slurpfile tasks <(slurp "$home/tasks.jsonl") --slurpfile wakes <(slurp "$home/wakes.jsonl") \
+    --argjson rate_limits "${pauses:-0}" '
     def pct($n; $d): if $d == 0 then 0 else (($n * 1000 / $d) | round) / 10 end;
     def med: if length == 0 then 0 else sort | .[length / 2 | floor] end;
     def p95: if length == 0 then 0 else sort | .[(length * 0.95 | floor) | if . >= length then length - 1 else . end] end;
     def dur: [ .[] | select(.ended_at and (.first_started_at // .started_at)) | (.ended_at - (.first_started_at // .started_at)) ];
     def wait: [ .[] | select(.queued_at and (.first_started_at // .started_at)) | ((.first_started_at // .started_at) - .queued_at) ];
-    {
+    ($feats[0] // []) as $feats | $gates[0] as $gates | $e2es[0] as $e2es | $merges[0] as $merges
+    | $tasks[0] as $tasks | $wakes[0] as $wakes
+    | {
       crew: $slug,
       repo: $repo,
       generated_at: $now,
@@ -2336,6 +2338,7 @@ case "$cmd" in
   pause) pause "$@" ;;
   unpause) unpause ;;
   env) env_here ;;
+  dev) dev_cmd "$@" ;;
   agent) agent_cmd "$@" ;;
   merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
   gate) load "${CREW_REPO:-.}"; gate_cmd "$@" ;;

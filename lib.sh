@@ -154,13 +154,13 @@ ui_render_md() {
           val = strip_md(val)
           pad = sprintf("%*s", w[c] - length(val), "")
           if (align[c] == "r") val = pad val
-          else val = val pad
+          else if (c < ncols) val = val pad
           if (is_bold) val = bold val rst
           line = line val (c < ncols ? "  " : "")
         }
         print line
       }
-      in_tbl = 0; nrows = 0; ncols = 0
+      in_tbl = 0; nrows = 0; ncols = 0; blank = 0
       delete cell; delete is_sep; delete align; delete w
     }
     /^\|.*\|[ \t]*$/ {
@@ -184,16 +184,16 @@ ui_render_md() {
     }
     {
       flush_tbl()
-      if ($0 ~ /^# /) {
-        sub(/^# /, "")
-        printf "\n%s%s%s\n", h1, $0, rst
-      } else if ($0 ~ /^## /) {
-        sub(/^## /, "")
-        printf "\n%s%s%s\n", h1, $0, rst
+      # A heading gets one blank line above it, whether or not the source has one.
+      if ($0 ~ /^##? /) {
+        sub(/^##? /, "")
+        printf "%s%s%s%s\n", (NR > 1 && !blank ? "\n" : ""), h1, $0, rst
+        blank = 0
       } else {
         gsub(/\*\*([^*]+)\*\*/, bold "&" rst)
         gsub(/\*\*/, "")
         print
+        blank = ($0 == "")
       }
     }
     END { flush_tbl() }
