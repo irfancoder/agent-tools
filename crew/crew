@@ -36,6 +36,7 @@ usage() {
   crew times [<repo>]        how long each role took, waits for review and fixes (from this machine's timings)
   crew usage [<repo>]        this run's tokens and API-equivalent cost, by role, from the agents' transcripts
                              (--since, --until <time> to pick another window); written to the crew folder at DONE
+  crew metrics [<repo>]      gate/e2e/merge/review/routing diagnostics (--json for raw JSON); saved at DONE
   crew version               the installed version (also -v, --version)
   crew help                  this help (also -h, --help)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
@@ -52,7 +53,7 @@ usage() {
                              (a reviewer) record the review; a pass queues the serial merge
   crew merge <PR>            (the lead) merge a plan/ or lead/ PR, once its .agent/ checks pass
   crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
-  crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time
+  crew e2e [<args>]          the whole e2e suite, one run on this machine at a time
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
                              task so its session tracks it (wait: until it answers; stop: free the ports)
@@ -949,8 +950,8 @@ model_for() {
 # Everything a task needs is in the repo, its PR, crew-state and the crew
 # folder, so each starts from a fresh context, on the prompt slice for it
 # (with the UI rules when it's a UI feature). crew tick sends almost every
-# task; the lead sends what needs its judgment. tasks.log keeps every task
-# sent; slots/<slot>.json the one each slot is on.
+# task; the lead sends what needs its judgment. tasks.jsonl keeps every task
+# sent (structured for crew metrics); slots/<slot>.json the one each slot is on.
 # is_ui <id>: whether main's feature is a UI one: the design ticket, a
 # ui/design/web category, or touches under apps/web or packages/ui.
 is_ui() {
@@ -972,7 +973,7 @@ free_branch() {
   done
 }
 send_task() { # send_task <slot> <slice> <task>...
-  local slot="${1:-}" slice="${2:-}" st task m id ui=no
+  local slot="${1:-}" slice="${2:-}" st task m id ui=no now
   shift 2 || true
   task="$*"; task="${task#"[from lead] "}"
   [[ " ${roles[*]} " == *" $slot "* ]] || die "usage: crew send <slot> <slice> <task> (slots: ${roles[*]})"
@@ -995,8 +996,12 @@ send_task() { # send_task <slot> <slice> <task>...
   crew_layout="${crew_layout:-$(layout)}"
   hc_fresh "$slug-$slot" "$m" "$(prompt_for "$slot" "$slice" "$ui")" || die "the $slot didn't start again on $m; see the crew's space in the app"
   hc send "$slug-$slot" "[from lead] $task" >/dev/null
+  now="$(date +%s)"
   mkdir -p "$home/slots"
-  jq -n --arg slice "$slice" --arg task "$task" --arg id "$id" --argjson at "$(date +%s)" '{$slice, $task, $id, $at}' > "$home/slots/$slot.json"
+  jq -n --arg slice "$slice" --arg task "$task" --arg id "$id" --arg model "$m" --arg ui "$ui" --argjson at "$now" \
+    '{$slice, $task, $id, $model, $ui, $at}' > "$home/slots/$slot.json"
+  jq -cn --argjson ts "$now" --arg slot "$slot" --arg slice "$slice" --arg model "$m" --arg ui "$ui" --arg id "$id" --arg task "$task" \
+    '{$ts, $slot, $slice, $model, $ui, $id, $task}' >> "$home/tasks.jsonl"
   printf '%s %s %s\n' "$(date -Is)" "$slot" "$task" >> "$home/tasks.log"
   echo "sent to the $slot ($slice), in a fresh context: $task"
 }
@@ -1158,15 +1163,15 @@ jobs_work() {
     [ -n "$next" ] || continue
     # Running before it starts, and its pid in a file of its own: the job
     # writes its result to the JSON, maybe before this line would.
-    job_set "$next" --argjson now "$now" --arg log "${next%.json}.log" '.status = "running" | .started_at = $now | .log = $log' || continue
+    # Preserve first_started_at across retries so metrics capture true wall time.
+    job_set "$next" --argjson now "$now" --arg log "${next%.json}.log" \
+      '.status = "running" | .first_started_at = (.first_started_at // $now) | .started_at = $now | .log = $log' || continue
     "${kind}_run" "$next" </dev/null >/dev/null 2>&1 &
     echo $! > "${next%.json}.pid"
   done
 }
 # in_wt <helper> <ref...>: cd to its worktree, at that commit, with the crew's
-# environment (for gh and pushes), its .env and the project installed. Nothing
-# listens on its ports then: e2e reuses an app that answers there, which would
-# be an older commit's.
+# environment (for gh and pushes), its .env and the project installed.
 in_wt() {
   local h="$1" sha="$2"; shift 2
   eval "$(crew_env "$h")" || return 1
@@ -1353,7 +1358,7 @@ e2e_run() { # e2e_run <job file>
     echo "== checkout"
     local -a ref=(); [ "$what" = main ] || ref=("pull/$(job_get "$f" pr)/head")
     in_wt e2e "$sha" "${ref[@]}" || exit 1
-    if has_script e2e; then echo "== whole e2e suite"; PW_WORKERS="$full_workers" pnpm e2e || exit 1
+    if has_script e2e; then echo "== whole e2e suite"; pnpm e2e || exit 1
     else echo "== no e2e suite (package.json has no e2e script)"; fi
     echo "== done"
   ) > "$out" 2>&1
@@ -1372,7 +1377,7 @@ e2e_cmd() { # crew e2e [<args>]: pnpm e2e in this checkout, holding the e2e lock
   echo "waiting for the machine's e2e slot..." >&2
   lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
   trap 'lock_drop e2e' EXIT
-  PW_WORKERS="$full_workers" pnpm e2e "$@"
+  pnpm e2e "$@"
 }
 
 # --- crew verdict: a review, recorded; a pass goes to the merge queue --------
@@ -1432,7 +1437,7 @@ replans() { main_file .agent/DECISIONS.md | grep -cE "^[-*#]* *Re-plan $1\\b" ||
 # --- the merge queue: one PR at a time onto main -----------------------------
 # shellcheck disable=SC2016 # jq programs, whose $names are jq's
 merge_run() { # merge_run <job file>
-  local f="$1" n sha id tier title branch out e2e why="" new_head
+  local f="$1" n sha id tier title branch out e2e why="" new_head rebased=false
   n="$(job_get "$f" pr)" sha="$(job_get "$f" sha)" id="$(job_get "$f" id)" tier="$(job_get "$f" tier)"
   title="$(job_get "$f" title)" branch="$(job_get "$f" branch)" out="${f%.json}.log"
   # A deep PR merges once the whole suite passed on its head.
@@ -1447,7 +1452,7 @@ merge_run() { # merge_run <job file>
     esac
   fi
   if [ -z "$why" ]; then
-    local wf="${f%.json}.why"; rm -f "$wf"
+    local wf="${f%.json}.why" rf="${f%.json}.rebased"; rm -f "$wf" "$rf"
     (
       stop() { echo "$*" > "$wf"; exit 1; }
       lock_take merge 900 || stop "the merge lock stayed busy"
@@ -1466,6 +1471,7 @@ merge_run() { # merge_run <job file>
           stop "a conflict with $default: $conflict"
         fi
         new_head="$(git rev-parse HEAD)"
+        touch "$rf"
         { write_env merge && project_install; } || stop "the install failed after the rebase"
         # The push runs the repo's pre-push hook (the smoke e2e, in agent-kit's
         # layout); a repo without one gets the smoke tests here.
@@ -1487,17 +1493,18 @@ merge_run() { # merge_run <job file>
       git checkout --quiet --detach "origin/$default"
       echo "== done"
     ) > "$out" 2>&1
+    if [ -f "$rf" ]; then rebased=true; rm -f "$rf"; fi
     if [ "$(last_step "$out")" != "done" ]; then why="$(cat "$wf" 2>/dev/null || echo "it stopped (see the log)")"; fi
   fi
   if [ -z "$why" ]; then
-    log "merge: #$n ($id) merged"
-    job_done "$f" pass
+    log "merge: #$n ($id) merged$([ "$rebased" = true ] && echo " (rebased)")"
+    job_done "$f" pass --argjson rebased "$rebased" '.rebased = $rebased'
   else
     eval "$(crew_env merge)"
     pr_draft "$n"
     ghr pr comment "$n" --repo "$ghname" --body "crew couldn't merge this after its review passed: $why. Log: $out" >/dev/null 2>&1 || true
     log "merge: #$n ($id) not merged: $why"
-    job_done "$f" fail --arg why "$why" '.why = $why'
+    job_done "$f" fail --arg why "$why" --argjson rebased "$rebased" '.why = $why | .rebased = $rebased'
   fi
 }
 
@@ -1518,15 +1525,19 @@ owner_recent() {
     'any(.[]; .tool == "crew" and .role == "lead" and .event == "start" and .ts > $t and ((.msg // "") | startswith("[from") | not))' >/dev/null 2>&1
 }
 lead_wake() {
+  local reasons now
   [ -s "$home/lead-queue" ] || return 0
   if [ -z "${lead_free:-}" ]; then slot_free lead || return 0; owner_recent && return 0; fi
   models_from "$home/models"
   hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-runtime no)" || { log "couldn't wake the lead"; return 0; }
   hc send "$lead" "$(cut -f2- "$home/lead-queue" | sed 's/^/[from crew] /')" >/dev/null
   cut -f1 "$home/lead-queue" >> "$home/lead-sent"
+  now="$(date +%s)"
+  reasons="$(cut -f2- "$home/lead-queue" | jq -Rnc '[inputs | select(. != "")]')"
+  jq -cn --argjson ts "$now" --argjson reasons "$reasons" '{$ts, $reasons}' >> "$home/wakes.jsonl"
   log "woke the lead: $(cut -f2- "$home/lead-queue" | cut -c1-60 | paste -sd ';' -)"
   : > "$home/lead-queue"
-  jq -n --argjson at "$(date +%s)" '{slice: "lead-runtime", $at}' > "$home/slots/lead.json"
+  jq -n --argjson at "$now" '{slice: "lead-runtime", $at}' > "$home/slots/lead.json"
 }
 # The reports in the inbox: most need nothing (a PR's state shows it was
 # ready; a question file shows the question); stuck and the final pass go to
@@ -1789,9 +1800,10 @@ tick_pass() {
   case "$s" in
     DONE)
       usage_save
+      metrics_save
       if preview_start; then log "stop: STATUS DONE; preview at $(preview_url)"; else log "stop: STATUS DONE; the preview didn't start"; fi
       return 1 ;;
-    BLOCKED) usage_save; log "stop: STATUS $s"; return 1 ;;
+    BLOCKED) usage_save; metrics_save; log "stop: STATUS $s"; return 1 ;;
   esac
   jobs_work
   [ -z "$(paused)" ] || return 0
@@ -1974,10 +1986,10 @@ ts_host() { : "${ts_host:=$(tailscale status --json 2>/dev/null | jq -r '.Self.D
 
 # --- crew usage: this run's tokens and cost ----------------------------------
 # A run starts at the last `crew start` in heartbeat.log (a resume carries on
-# the same run). Its four agents' transcripts are in their worktrees' Claude
-# Code project folders.
+# the same run). Scans every agent worktree (excluding helpers) so scaled-down
+# slots from earlier in the run are still counted.
 usage_crew() { # usage_crew [--since <time>] [--until <time>]
-  local r start passing usage_since="" usage_until=""
+  local wt r start passing usage_since="" usage_until=""
   usage_window "$@"
   if [ -z "$usage_since" ]; then
     start="$(grep -E ' crew start$' "$home/heartbeat.log" 2>/dev/null | tail -n1 | cut -d' ' -f1)"
@@ -1985,12 +1997,126 @@ usage_crew() { # usage_crew [--since <time>] [--until <time>]
   fi
   fetch
   passing="$(features_main | jq '[.[] | select(.passes)] | length')"
-  for r in "${roles[@]}"; do transcripts_in "$r" "$(claude_project "$home/wt-$r")"; done \
-    | usage_report "crew on $(basename "$repo")" "$usage_since" "$usage_until" "$passing" "passing features"
+  for wt in "$home"/wt-*; do
+    [ -d "$wt" ] || continue
+    r="${wt##*/wt-}"
+    case "$r" in gate|e2e|merge) continue ;; esac
+    transcripts_in "$r" "$(claude_project "$wt")"
+  done | usage_report "crew on $(basename "$repo")" "$usage_since" "$usage_until" "$passing" "passing features"
 }
 usage_save() { # at DONE or BLOCKED: the run's usage, in the crew folder
   local f; f="$home/usage-$(date +%Y%m%d-%H%M).md"
   if usage_crew > "$f" 2>/dev/null; then log "usage: $f"; else rm -f "$f"; log "usage: couldn't write it (crew usage $repo)"; fi
+}
+
+# --- crew metrics: gate, e2e, merge, review, routing & pause diagnostics -----
+# Pure jq aggregation over jobs/*/*.json, tasks.jsonl, wakes.jsonl, verdicts,
+# crew-state and heartbeat.log. Use --json for machine-readable output.
+metrics_json() {
+  local feats gates e2es merges tasks wakes verdicts pauses
+  fetch
+  feats="$(features_main)"
+  gates="$(jq -s '.' "$home"/jobs/gate/*.json 2>/dev/null || echo '[]')"
+  e2es="$(jq -s '.' "$home"/jobs/e2e/*.json 2>/dev/null || echo '[]')"
+  merges="$(jq -s '.' "$home"/jobs/merge/*.json 2>/dev/null || echo '[]')"
+  verdicts="$(jq -s '.' "$home"/verdicts/*.json 2>/dev/null || echo '[]')"
+  tasks="$(jq -s '.' "$home/tasks.jsonl" 2>/dev/null || echo '[]')"
+  wakes="$(jq -s '.' "$home/wakes.jsonl" 2>/dev/null || echo '[]')"
+  pauses="$(grep -c 'usage limit (' "$home/heartbeat.log" 2>/dev/null || true)"
+  jq -n \
+    --arg slug "$slug" --arg repo "$repo" --argjson now "$(date +%s)" \
+    --argjson feats "$feats" --argjson gates "$gates" --argjson e2es "$e2es" \
+    --argjson merges "$merges" --argjson verdicts "$verdicts" \
+    --argjson tasks "$tasks" --argjson wakes "$wakes" --argjson rate_limits "${pauses:-0}" '
+    def pct($n; $d): if $d == 0 then 0 else (($n * 1000 / $d) | round) / 10 end;
+    def med: if length == 0 then 0 else sort | .[length / 2 | floor] end;
+    def p95: if length == 0 then 0 else sort | .[(length * 0.95 | floor) | if . >= length then length - 1 else . end] end;
+    def dur: [ .[] | select(.ended_at and (.first_started_at // .started_at)) | (.ended_at - (.first_started_at // .started_at)) ];
+    def wait: [ .[] | select(.queued_at and (.first_started_at // .started_at)) | ((.first_started_at // .started_at) - .queued_at) ];
+    {
+      crew: $slug,
+      repo: $repo,
+      generated_at: $now,
+      features: {
+        total: ($feats | length),
+        passing: ([$feats[] | select(.passes)] | length),
+        first_pass: ([$feats[] | select(.passes and (.attempts // 0) == 0)] | length),
+        first_pass_pct: pct(([$feats[] | select(.passes and (.attempts // 0) == 0)] | length); ([$feats[] | select(.passes)] | length)),
+        retrying: ([$feats[] | select((.passes | not) and (.attempts // 0) > 0)] | length),
+        spec_defects: ([$feats[] | select(.spec == true)] | length)
+      },
+      gate: {
+        total: ($gates | length),
+        pass: ([$gates[] | select(.status == "pass")] | length),
+        fail: ([$gates[] | select(.status == "fail")] | length),
+        crashed: ([$gates[] | select(.status == "crashed")] | length),
+        retries: ([$gates[] | .retries // 0] | add // 0),
+        pass_pct: pct(([$gates[] | select(.status == "pass")] | length); ($gates | length)),
+        median_sec: ($gates | dur | med),
+        p95_sec: ($gates | dur | p95),
+        median_wait_sec: ($gates | wait | med),
+        tier_fast: ([$gates[] | select(.tier == "fast")] | length),
+        tier_deep: ([$gates[] | select(.tier == "deep")] | length),
+        scope_full: ([$gates[] | select(.scope == "full")] | length),
+        scope_rereview: ([$gates[] | select(.scope == "re-review")] | length),
+        failed_steps: ([$gates[] | select(.status == "fail") | .failed_step // "unknown"] | group_by(.) | map({(.[0]): length}) | add // {})
+      },
+      e2e: {
+        total: ($e2es | length),
+        pass: ([$e2es[] | select(.status == "pass")] | length),
+        fail: ([$e2es[] | select(.status == "fail")] | length),
+        crashed: ([$e2es[] | select(.status == "crashed")] | length),
+        median_sec: ($e2es | dur | med),
+        p95_sec: ($e2es | dur | p95),
+        median_wait_sec: ($e2es | wait | med)
+      },
+      merge: {
+        total: ($merges | length),
+        pass: ([$merges[] | select(.status == "pass")] | length),
+        fail: ([$merges[] | select(.status == "fail")] | length),
+        rebased: ([$merges[] | select(.status == "pass" and .rebased == true)] | length),
+        rebase_pct: pct(([$merges[] | select(.status == "pass" and .rebased == true)] | length); ([$merges[] | select(.status == "pass")] | length))
+      },
+      routing: {
+        tasks_dispatched: ($tasks | length),
+        lead_wakes: ($wakes | length),
+        ui_tasks: ([$tasks[] | select(.ui == "yes")] | length),
+        by_slice: ([$tasks[] | .slice] | group_by(.) | map({(.[0]): length}) | add // {}),
+        by_model: ([$tasks[] | .model] | group_by(.) | map({(.[0]): length}) | add // {}),
+        rate_limit_pauses: $rate_limits
+      }
+    }'
+}
+metrics_cmd() { # metrics_cmd [--json]
+  local raw json=0
+  [ "${1:-}" != "--json" ] || json=1
+  raw="$(metrics_json)"
+  if [ "$json" = 1 ]; then echo "$raw"; return; fi
+  ui_banner "metrics · $slug"
+  jq -r "$(jq_defs)"'
+    def kv: to_entries | map("\(.key)=\(.value)") | join(", ");
+    "## Pipeline",
+    "| Stage | Pass / Total | Pass % | Median | p95 | Wait | Notes |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    "| Gate | \(.gate.pass)/\(.gate.total) | \(.gate.pass_pct)% | \(.gate.median_sec | dur) | \(.gate.p95_sec | dur) | \(.gate.median_wait_sec | dur) | crashed=\(.gate.crashed), retries=\(.gate.retries) |",
+    "| E2E | \(.e2e.pass)/\(.e2e.total) | - | \(.e2e.median_sec | dur) | \(.e2e.p95_sec | dur) | \(.e2e.median_wait_sec | dur) | fail=\(.e2e.fail), crashed=\(.e2e.crashed) |",
+    "| Merge | \(.merge.pass)/\(.merge.total) | - | - | - | - | rebased=\(.merge.rebased) (\(.merge.rebase_pct)%) |",
+    "",
+    "## Quality & Routing",
+    "| Metric | Value |",
+    "| --- | --- |",
+    "| Features | \(.features.passing)/\(.features.total) pass (\(.features.first_pass_pct)% first-pass, \(.features.retrying) retrying, \(.features.spec_defects) SPEC defects) |",
+    "| Reviews | \(.gate.tier_fast) fast / \(.gate.tier_deep) deep · \(.gate.scope_full) full / \(.gate.scope_rereview) re-review |",
+    (if (.gate.failed_steps | length) > 0 then "| Top gate fails | \(.gate.failed_steps | kv) |" else empty end),
+    "| Tick routing | \(.routing.tasks_dispatched) tasks dispatched, \(.routing.lead_wakes) lead wakes, \(.routing.ui_tasks) UI tasks, \(.routing.rate_limit_pauses) rate-limit pauses |",
+    (if (.routing.by_slice | length) > 0 then "| By slice | \(.routing.by_slice | kv) |" else empty end),
+    (if (.routing.by_model | length) > 0 then "| By model | \(.routing.by_model | kv) |" else empty end)
+  ' <<<"$raw" | ui_render_md
+  echo
+}
+metrics_save() { # at DONE or BLOCKED: snapshot metrics JSON in the crew folder
+  local f; f="$home/metrics-$(date +%Y%m%d-%H%M).json"
+  if metrics_json > "$f" 2>/dev/null; then log "metrics: $f"; else rm -f "$f"; log "metrics: couldn't write it (crew metrics $repo)"; fi
 }
 
 # --- crew preview: the owner's copy of main ---------------------------------
@@ -2210,7 +2336,6 @@ case "$cmd" in
   pause) pause "$@" ;;
   unpause) unpause ;;
   env) env_here ;;
-  dev) dev_cmd "$@" ;;
   agent) agent_cmd "$@" ;;
   merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
   gate) load "${CREW_REPO:-.}"; gate_cmd "$@" ;;
@@ -2232,6 +2357,10 @@ case "$cmd" in
   usage) # [<repo>] and the window's options, in any order
     w=(); while [ $# -gt 0 ]; do case "$1" in -*) w+=("$1" "${2:-}"); shift; shift || true ;; *) target="$1"; shift ;; esac; done
     load "${target:-.}"; usage_crew "${w[@]}" ;;
+  metrics) # [<repo>] [--json], in either order
+    mflag="" target=""
+    while [ $# -gt 0 ]; do case "$1" in --json) mflag="--json"; shift ;; -*) die "usage: crew metrics [<repo>] [--json]" ;; *) target="$1"; shift ;; esac; done
+    load "${target:-.}"; metrics_cmd "$mflag" ;;
   version|-v|--version) echo "crew $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try crew help)" ;;

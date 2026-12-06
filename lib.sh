@@ -114,6 +114,91 @@ ui_help() {
     fi
   done
 }
+# ui_render_md: on a terminal, turns Markdown headings, **bold**, and pipe tables
+# into aligned, coloured terminal output. Piped or redirected: passes through as-is.
+ui_render_md() {
+  if [ -z "$ui_out" ]; then cat; return; fi
+  local acc="${ui_accent%% *}"
+  awk -v acc="$acc" '
+    BEGIN {
+      rst = "\033[0m"; bold = "\033[1m"; dim = "\033[2m"
+      h1 = "\033[1;38;5;" acc "m"
+      in_tbl = 0; nrows = 0; ncols = 0
+    }
+    function strip_md(s) { gsub(/\*\*/, "", s); return s }
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function flush_tbl(    r, c, i, val, pad, line, is_bold, sep) {
+      if (!in_tbl) return
+      for (c = 1; c <= ncols; c++) w[c] = 0
+      for (r = 1; r <= nrows; r++) {
+        if (r == 2 && is_sep[r]) continue
+        for (c = 1; c <= ncols; c++) {
+          val = strip_md(cell[r, c])
+          if (length(val) > w[c]) w[c] = length(val)
+        }
+      }
+      for (r = 1; r <= nrows; r++) {
+        if (r == 2 && is_sep[r]) {
+          sep = "  "
+          for (c = 1; c <= ncols; c++) {
+            for (i = 0; i < w[c]; i++) sep = sep "─"
+            if (c < ncols) sep = sep "──"
+          }
+          print dim sep rst
+          continue
+        }
+        line = "  "
+        for (c = 1; c <= ncols; c++) {
+          val = cell[r, c]
+          is_bold = (r == 1 || index(val, "**") > 0)
+          val = strip_md(val)
+          pad = sprintf("%*s", w[c] - length(val), "")
+          if (align[c] == "r") val = pad val
+          else val = val pad
+          if (is_bold) val = bold val rst
+          line = line val (c < ncols ? "  " : "")
+        }
+        print line
+      }
+      in_tbl = 0; nrows = 0; ncols = 0
+      delete cell; delete is_sep; delete align; delete w
+    }
+    /^\|.*\|[ \t]*$/ {
+      in_tbl = 1; nrows++
+      s = $0; sub(/^\|/, "", s); sub(/\|[ \t]*$/, "", s)
+      n = split(s, parts, /\|/)
+      if (n > ncols) ncols = n
+      sep_row = 1
+      for (c = 1; c <= n; c++) {
+        v = trim(parts[c])
+        cell[nrows, c] = v
+        if (v !~ /^:?-+:?$/) sep_row = 0
+      }
+      if (nrows == 2 && sep_row) {
+        is_sep[nrows] = 1
+        for (c = 1; c <= n; c++) {
+          align[c] = (cell[nrows, c] ~ /:$/) ? "r" : "l"
+        }
+      }
+      next
+    }
+    {
+      flush_tbl()
+      if ($0 ~ /^# /) {
+        sub(/^# /, "")
+        printf "\n%s%s%s\n", h1, $0, rst
+      } else if ($0 ~ /^## /) {
+        sub(/^## /, "")
+        printf "\n%s%s%s\n", h1, $0, rst
+      } else {
+        gsub(/\*\*([^*]+)\*\*/, bold "&" rst)
+        gsub(/\*\*/, "")
+        print
+      }
+    }
+    END { flush_tbl() }
+  '
+}
 
 # --- shared checks --------------------------------------------------------
 # repo_slug <repo>: its folder name, lower case, letters, digits and dashes,
@@ -342,12 +427,10 @@ timings_report() {
   [ -s "$f" ] || die "no timings yet for $(basename "$1") ($f): they start with the next $ui_name start"
   pauses="$(timings_dir)/pauses.jsonl"
   [ -f "$pauses" ] || pauses=/dev/null
-  jq -nr --arg tool "$ui_name" --arg lead "$lead_role" --slurpfile pauses "$pauses" -f <(jq_defs; timings_jq) "$f"
+  jq -nr --arg tool "$ui_name" --arg lead "$lead_role" --slurpfile pauses "$pauses" -f <(jq_defs; timings_jq) "$f" | ui_render_md
 }
 timings_jq() {
   cat <<'JQ'
-def row($w): [range(0; length) as $i | .[$i] | tostring | . + (" " * ([($w[$i] // 0) - length, 1] | max))]
-  | join("") | rtrimstr(" ");
 def base: sub("[/.]+$"; "") | sub(".*/"; "");
 def idre: "\\b[A-Za-z]+-[0-9]+\\b";
 def prre: "https://\\S+?/pull/[0-9]+";
@@ -429,28 +512,34 @@ windows as $w
          | .built = $x.to
        else . end))) as $waits
 | ($ev[-1].ts - $ev[0].ts - paused($ev[0].ts; $ev[-1].ts; $w)) as $span
-| "\($tool) timings, \($ev[0].ts | todate[:16]) to \($ev[-1].ts | todate[:16]) UTC, \($span | dur) not paused",
+| "# \($tool) timings",
+  "\($ev[0].ts | todate[:16]) to \($ev[-1].ts | todate[:16]) UTC, \($span | dur) not paused",
   "",
-  "WORK  (time working on each kind of task: count, median, slowest 10%, total)",
-  ([["role", "task", "n", "median", "p90", "total"]]
-   + [$tasks | group_by([.role, .kind])[] | map(.active) as $a | [.[0].role, .[0].kind] + ($a | stats) + [$a | add | dur]]
-   | .[] | row([10, 16, 5, 8, 8])),
+  "## Work",
+  "| Role | Task | Runs | Median | p90 | Total |",
+  "| --- | --- | ---: | ---: | ---: | ---: |",
+  ($tasks | group_by([.role, .kind])[] | map(.active) as $a
+    | "| \(.[0].role) | \(.[0].kind) | \($a | stats | join(" | ")) | \($a | add | dur) |"),
   "",
-  "BUSY  (share of that time spent working)",
-  ($tasks | group_by(.role)[] | [.[0].role, "\(map(.active) | add / ([$span, 1] | max) * 100 | floor)%"] | row([10])),
+  "## Busy",
+  "| Role | Active Share |",
+  "| --- | ---: |",
+  ($tasks | group_by(.role)[]
+    | "| \(.[0].role) | \(map(.active) | add / ([$span, 1] | max) * 100 | floor)% |"),
   "",
-  "WAITS  (count, median, slowest 10%, pauses left out)",
-  ([["", "", "n", "median", "p90"],
-    ["review wait", "builder done to reviewer starting"] + ([$waits[].review[]] | stats),
-    ["fix wait", "review done to fix starting"] + ([$waits[].fix[]] | stats)][] | row([12, 36, 5, 8])),
+  "## Waits",
+  "| Wait | Description | Runs | Median | p90 |",
+  "| --- | --- | ---: | ---: | ---: |",
+  "| review wait | builder done to reviewer starting | \(([$waits[].review[]] | stats) | join(" | ")) |",
+  "| fix wait | review done to fix starting | \(([$waits[].fix[]] | stats) | join(" | ")) |",
   "",
-  "TICKETS  (first task started to last task ended, pauses left out; builds and reviews)",
+  "## Tickets",
+  "| Ticket | Span | Builds | Reviews |",
+  "| --- | ---: | ---: | ---: |",
   ([$tasks[] | select(.subj != "-" and .subj != "project")] | group_by(.subj)
    | map(select(any(.[]; building or reviewing))) | sort_by(.[0].from)[]
    | (map(.to) | max) as $end
-   | [.[0].subj, ($end - .[0].from - paused(.[0].from; $end; $w) | dur),
-      "\(map(select(building)) | length) builds",
-      "\(map(select(reviewing)) | length) reviews"] | row([12, 8, 10]))
+   | "| \(.[0].subj) | \($end - .[0].from - paused(.[0].from; $end; $w) | dur) | \(map(select(building)) | length) | \(map(select(reviewing)) | length) |")
 JQ
 }
 
@@ -492,38 +581,41 @@ usage_team() {
   done <<<"$sessions" | usage_report "team on $(basename "$main")" "$usage_since" "$usage_until"
 }
 # usage_report <title> <since> <until> [<n> <what>]: "<role><TAB><file>" lines
-# in, a Markdown report out. since and until: ISO UTC, or empty. With n and
-# what ("passing features"), it adds the cost of one.
+# in, a Markdown report out (rendered as aligned tables on a terminal).
+# since and until: ISO UTC, or empty. With n and what ("passing features"),
+# it adds the cost of one.
 usage_report() {
   local title="$1" since="$2" until="$3" n="${4:-0}" what="${5:-}" role f f_list
   local -A files=()
   while IFS=$'\t' read -r role f; do files[$role]+="$f"$'\n'; done
-  for role in "${!files[@]}"; do
-    mapfile -t f_list < <(printf %s "${files[$role]}")
-    grep -h '"output_tokens"' "${f_list[@]}" | jq -c --arg role "$role" --arg since "$since" --arg until "$until" '
-      select((.message | type) == "object" and .message.usage and .message.model != "<synthetic>"
-        and (.timestamp // "") >= $since and ($until == "" or .timestamp <= $until))
-      | .message.usage as $u | ($u.cache_creation.ephemeral_1h_input_tokens // 0) as $w1
-      | {$role, tr: "\(.sessionId) \(.agentId // "")", id: "\(.message.id) \(.requestId // "")",
-         t: .timestamp, model: .message.model, in: ($u.input_tokens // 0), out: ($u.output_tokens // 0),
-         w5: (($u.cache_creation_input_tokens // 0) - $w1), $w1, rd: ($u.cache_read_input_tokens // 0)}' 2>/dev/null || true
-  done | jq -rs --arg title "$title" --argjson n "$n" --arg what "$what" -f <(jq_defs; usage_jq)
-  # Checks: the Bash calls that ran tests or git hooks, their results and,
-  # for a run in the background, its completion notice.
-  local calls
-  for role in "${!files[@]}"; do
-    mapfile -t f_list < <(printf %s "${files[$role]}")
-    calls="$(grep -h '"name":"Bash"' "${f_list[@]}" \
-      | jq -c --arg role "$role" --arg since "$since" --arg until "$until" -f <(checks_calls_jq) 2>/dev/null)" || true
-    [ -n "$calls" ] || continue
-    printf '%s\n' "$calls"
-    grep -h '"tool_use_id"' "${f_list[@]}" | jq -c --slurpfile ids <(jq -s 'map({(.id): true}) | add' <<<"$calls") '
-      select(.type == "user") | .timestamp as $t | .toolUseResult as $r
-      | .message.content[]? | select(.type == "tool_result" and $ids[0][.tool_use_id])
-      | {k: "result", id: .tool_use_id, bg: ($r.backgroundTaskId? // null), $t}' 2>/dev/null || true
-    grep -h '<task-id>' "${f_list[@]}" | jq -c 'select(.type == "queue-operation")
-      | .timestamp as $t | .content | tostring | capture("<task-id>(?<bg>[^<]+)</task-id>") | {k: "done", bg, $t}' 2>/dev/null || true
-  done | jq -rs -f <(jq_defs; checks_jq)
+  {
+    for role in "${!files[@]}"; do
+      mapfile -t f_list < <(printf %s "${files[$role]}")
+      grep -h '"output_tokens"' "${f_list[@]}" | jq -c --arg role "$role" --arg since "$since" --arg until "$until" '
+        select((.message | type) == "object" and .message.usage and .message.model != "<synthetic>"
+          and (.timestamp // "") >= $since and ($until == "" or .timestamp <= $until))
+        | .message.usage as $u | ($u.cache_creation.ephemeral_1h_input_tokens // 0) as $w1
+        | {$role, tr: "\(.sessionId) \(.agentId // "")", id: "\(.message.id) \(.requestId // "")",
+           t: .timestamp, model: .message.model, in: ($u.input_tokens // 0), out: ($u.output_tokens // 0),
+           w5: (($u.cache_creation_input_tokens // 0) - $w1), $w1, rd: ($u.cache_read_input_tokens // 0)}' 2>/dev/null || true
+    done | jq -rs --arg title "$title" --argjson n "$n" --arg what "$what" -f <(jq_defs; usage_jq)
+    # Checks: the Bash calls that ran tests or git hooks, their results and,
+    # for a run in the background, its completion notice.
+    local calls
+    for role in "${!files[@]}"; do
+      mapfile -t f_list < <(printf %s "${files[$role]}")
+      calls="$(grep -h '"name":"Bash"' "${f_list[@]}" \
+        | jq -c --arg role "$role" --arg since "$since" --arg until "$until" -f <(checks_calls_jq) 2>/dev/null)" || true
+      [ -n "$calls" ] || continue
+      printf '%s\n' "$calls"
+      grep -h '"tool_use_id"' "${f_list[@]}" | jq -c --slurpfile ids <(jq -s 'map({(.id): true}) | add' <<<"$calls") '
+        select(.type == "user") | .timestamp as $t | .toolUseResult as $r
+        | .message.content[]? | select(.type == "tool_result" and $ids[0][.tool_use_id])
+        | {k: "result", id: .tool_use_id, bg: ($r.backgroundTaskId? // null), $t}' 2>/dev/null || true
+      grep -h '<task-id>' "${f_list[@]}" | jq -c 'select(.type == "queue-operation")
+        | .timestamp as $t | .content | tostring | capture("<task-id>(?<bg>[^<]+)</task-id>") | {k: "done", bg, $t}' 2>/dev/null || true
+    done | jq -rs -f <(jq_defs; checks_jq)
+  } | ui_render_md
 }
 # checks_calls_jq: from transcript lines, each Bash call in the window that ran
 # tests or git hooks, as {role, k: "call", id, what, bg, t}.
