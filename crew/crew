@@ -54,6 +54,8 @@ usage() {
   crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
   crew e2e [<args>]          the whole e2e suite, one run on this machine at a time
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
+  crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
+                             task so its session tracks it (wait: until it answers; stop: free the ports)
   crew tick <repo>           one pass of the crew's routing (its tick terminal runs it each minute)
   crew serve <port> [<https>] put a local port on the tailnet at https://<host>:<https> (8443)
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
@@ -690,6 +692,84 @@ env_here() {
   local wt; wt="$(git rev-parse --show-toplevel)"
   [ -f "$wt/scripts/env.ts" ] || die "no scripts/env.ts in $wt"
   node "$wt/scripts/env.ts" --force
+}
+
+# --- crew dev: an agent's own dev servers, as a Claude Code background task ---
+# init.sh starts the app with nohup, where nothing keeps track of it: a server
+# outlives the task that started it, holds the slot's ports, and nobody sees
+# it. `crew dev` runs the same commands (.agent/project.json's install and dev)
+# in the foreground instead, so the agent starts it as a background task
+# (run_in_background): its session lists it, its output is the dev log, and
+# TaskStop, or the session's end, stops it and everything it started.
+dev_ports() { echo "$(port_of "$CREW_SLOT" web) $(port_of "$CREW_SLOT" api)"; }
+# dev_stop: whatever listens on this slot's ports (an older server, init.sh's),
+# killed outright if it hasn't let go of them 5 seconds on.
+dev_stop() {
+  local p i left=()
+  read -ra p <<<"$(dev_ports)"
+  kill_listeners "${p[@]}"
+  for ((i = 0; i < 10; i++)); do
+    mapfile -t left < <(lsof -t -sTCP:LISTEN "${p[@]/#/-iTCP:}" 2>/dev/null || true)
+    [ "${#left[@]}" -gt 0 ] || return 0
+    sleep 0.5
+  done
+  kill -9 "${left[@]}" 2>/dev/null || true
+}
+# dev_project: this checkout's .env exported, and project.json's install, dev
+# and health in the caller's $install, $dev and $health, ${VAR}s filled in as
+# init.sh does.
+dev_project() {
+  [ -f .agent/project.json ] || die "no .agent/project.json (how to run the app) in $PWD"
+  [ -f .env ] || node scripts/env.ts >/dev/null
+  set -a
+  # shellcheck disable=SC1091 # the project's own
+  source .env
+  set +a
+  { IFS= read -r install; IFS= read -r dev; IFS= read -r health; } < <(node -e '
+    const project = JSON.parse(require("fs").readFileSync(".agent/project.json", "utf8"));
+    for (const field of ["install", "dev", "health"])
+      console.log(String(project[field] ?? "").replace(/\$\{(\w+)(?::-([^}]*))?\}/g, (_, name, fallback) => process.env[name] || fallback || ""));
+  ')
+  [ -n "$dev" ] && [ -n "$health" ] || die ".agent/project.json needs its dev command and health URL"
+}
+# dev_up <seconds> [<pid>]: whether the health URL answers within that time
+# (and the dev command, if given, is still running).
+dev_up() {
+  local i
+  for ((i = 0; i < $1 * 2; i++)); do
+    curl -sf "$health" >/dev/null && return 0
+    [ -z "${2:-}" ] || kill -0 "$2" 2>/dev/null || return 1
+    sleep 0.5
+  done
+  return 1
+}
+dev_start() {
+  local install dev health pid
+  dev_project
+  dev_stop
+  [ -z "$install" ] || bash -c "$install"
+  bash -c "$dev" &
+  pid=$!
+  # shellcheck disable=SC2064 # this pid, now
+  trap "kill_tree $pid" EXIT
+  trap 'exit 143' INT TERM HUP
+  if dev_up 120 "$pid"; then echo "Ready: $health (ports $(dev_ports); TaskStop on this task stops it)"
+  else echo "crew dev: $health didn't answer within 2 minutes; the output above says why" >&2; exit 1; fi
+  wait "$pid"
+}
+dev_cmd() { # crew dev [wait|stop]
+  local install dev health
+  load "${CREW_REPO:-.}"
+  [ -n "${CREW_SLOT:-}" ] || die "crew dev runs in a crew agent's terminal (it needs its slot's ports)"
+  cd "$(git rev-parse --show-toplevel)" || die "crew dev runs in a checkout"
+  case "${1:-start}" in
+    start) dev_start ;;
+    wait) dev_project
+      dev_up 120 || die "$health didn't answer within 2 minutes: read the crew dev task's output, or start one (crew dev, as a background task)"
+      echo "Ready: $health" ;;
+    stop) dev_stop; echo "Nothing listens on ports $(dev_ports) now." ;;
+    *) die "usage: crew dev [wait|stop]" ;;
+  esac
 }
 
 # After how many failed reviews a feature is re-planned (and its re-planned
@@ -2120,6 +2200,7 @@ case "$cmd" in
   pause) pause "$@" ;;
   unpause) unpause ;;
   env) env_here ;;
+  dev) dev_cmd "$@" ;;
   agent) agent_cmd "$@" ;;
   merge) load "${CREW_REPO:-.}"; merge_pr "${1:?usage: crew merge <PR url or number>}" ;;
   gate) load "${CREW_REPO:-.}"; gate_cmd "$@" ;;

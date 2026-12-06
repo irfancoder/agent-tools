@@ -1,6 +1,6 @@
 ROLE: Builder. Implement one feature (or `fix/`) in your slot's worktree.
 
-1. `git fetch origin`, `crew agent show <id>`, `git switch -c feat/<id> origin/main` (or `fix/<topic>`), `crew env`, `.agent/init.sh`. If the task names `Answers: <file>`, read it first.
+1. `git fetch origin`, `crew agent show <id>`, `git switch -c feat/<id> origin/main` (or `fix/<topic>`), `crew env`, `crew dev` (the app). If the task names `Answers: <file>`, read it first.
 2. If `crew agent status` shows `E2E-GREEN` != `origin/main`, run `pnpm e2e:smoke`; if main is broken, stop and `crew report` it. Commit `chore(<id>): start` (`--allow-empty`), push, open a draft PR with a 3–8 line `CONTRACT` (what, areas, browser verify steps).
 3. Implement per `AGENTS.md`, `SPEC.md`, `DECISIONS.md`, and any answers. Update contracts/OpenAPI and env schema/`.env.example` first. Subagents: read-only.
 4. **Tests:** Turn every `SPEC.md` Risky worked case into a test named after it (exact input, whole outcome). Add unit + the feature's E2E tests (run only your feature's E2E files). Mutation-check new assertions (break -> red -> restore). Cover empty, invalid, 500, reload/back, 375px, keyboard/Escape, and every input variation real samples show.
