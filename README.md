@@ -93,6 +93,9 @@ Agree the goal with the lead, then leave it. The lead writes the plan, then a po
 - It drops merge jobs whose PR has since closed or moved to a newer head, so no time goes on a commit that can't merge.
 - It never runs the gate or the whole e2e suite itself; only merges run in the background. When a PR touches a Risky feature or a sensitive path (auth, migrations, permissions, billing, or the project's `sensitive_paths`), its reviewer runs it on the head under review with `crew e2e`, and its PASS needs it green; a re-review with a small delta skips it once an earlier head passed it. Every 3 code merges (not plan/ or lead/ PRs, which change `.agent/` only), an idle slot gets the main check: the whole suite on main. The agent runs it as a background task and owns it until it ends, and stops it once its result can't matter. On this machine, only one full e2e run happens at a time.
 - It **wakes the lead** only for what needs judgment: your questions, re-plans, stalls, crashes and the DONE check.
+  A wake reuses the lead's current context while that is still cached (under 55 minutes since its last call) and under 60K tokens (`CREW_LEAD_KEEP`); otherwise the lead starts fresh.
+
+Every agent starts without your own skills, plugins and claude.ai connectors (all but `impeccable`), so each fresh context loads about a third fewer tokens. Your settings, CLAUDE.md and the repo's own skills and `.mcp.json` still apply.
 
 Review state, run logs and `e2e-green` live on a `crew-state` branch, so main changes only when real work merges.
 

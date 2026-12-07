@@ -335,6 +335,9 @@ crew_env() {
   # builder's own specs, the gate's); the whole suite, one run on the machine
   # at a time (the e2e lock), takes 4 (full_workers).
   printf 'export %s=%q\n' PW_WORKERS 2
+  # No claude.ai connectors (Drive, Gmail and the like): their tools and
+  # instructions would ride in every call. The repo's own .mcp.json still loads.
+  printf 'export %s=%q\n' ENABLE_CLAUDEAI_MCP_SERVERS false
   printf 'export %s=%q\n' AGENT_TOOLS_ROLE "$1" AGENT_TOOLS_TIMINGS "$(timings_file "$repo")" # for crew time
   for kv in credential.https://github.com.helper= "credential.https://github.com.helper=!gh auth git-credential" \
     url.https://github.com/.insteadOf=git@github.com: "user.name=$login (crew)" "user.email=$uid+$login@users.noreply.github.com"; do
@@ -343,8 +346,15 @@ crew_env() {
   done
 }
 write_launchers() {
-  local r
+  local r role lean
   ghr api user --jq '"\(.login) \(.id)"' > "$home/identity" || die "the token in $tokenfile can't read its own GitHub user"
+  # Each role's settings, plus the owner's own skills and plugins left out of
+  # its context (lean_settings), all but impeccable, which the roles run.
+  lean="$(lean_settings impeccable)"
+  for role in lead builder reviewer; do
+    jq -s '.[0] * .[1]' "$CREW_SETTINGS/$role.json" - <<<"$lean" > "$home/settings-$role.json" \
+      || die "couldn't write the $role's settings in $home"
+  done
   for r in "${roles[@]}"; do
     (
       umask 077
@@ -358,7 +368,7 @@ write_launchers() {
       # --append-system-prompt-file <f>`), so hc_fresh can start it again on
       # another (a review's tier, a task's slice).
       printf 'cd %q && exec claude --permission-mode %q --settings %q --add-dir %q "$@"\n' \
-        "$home/wt-$r" "$mode" "$CREW_SETTINGS/$(role_of "$r").json" "$home"
+        "$home/wt-$r" "$mode" "$home/settings-$(role_of "$r").json" "$home"
     )
   done
 }
@@ -1657,19 +1667,40 @@ owner_recent() {
   tail -n 300 "$(timings_file "$repo")" 2>/dev/null | jq -s -e --argjson t $(($(date +%s) - 900)) \
     'any(.[]; .tool == "crew" and .role == "lead" and .event == "start" and .ts > $t and ((.msg // "") | startswith("[from") | not))' >/dev/null 2>&1
 }
+# lead_warm: the lead can take the next events in the context it has, which
+# costs only the new events. A fresh context reloads the whole start-up
+# context (about 20K tokens) for what is often a few calls of work. Warm: on
+# the runtime slice, its last call still in the prompt cache (an hour on a
+# Claude plan; 55 minutes, to be safe), and its context under CREW_LEAD_KEEP
+# tokens (default 60000).
+lead_warm() {
+  local f
+  [ "$(jq -r '.slice // empty' "$home/slots/lead.json" 2>/dev/null)" = lead-runtime ] || return 1
+  # shellcheck disable=SC2012 # session files are named by UUID; ls -t finds the newest
+  f="$(ls -t "$(claude_project "$home/wt-lead")"/*.jsonl 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || return 1
+  tail -n 400 "$f" | grep '"cache_read_input_tokens"' | tail -n1 \
+    | jq -e --argjson now "$(date +%s)" --argjson keep "${CREW_LEAD_KEEP:-60000}" '
+      .message.usage as $u | (.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t
+      | $now - $t < 3300
+        and ($u.input_tokens // 0) + ($u.cache_creation_input_tokens // 0) + ($u.cache_read_input_tokens // 0) < $keep' >/dev/null 2>&1
+}
 lead_wake() {
-  local reasons now
+  local reasons now m p warm=false
   [ -s "$home/lead-queue" ] || return 0
   if [ -z "${lead_free:-}" ]; then slot_free lead || return 0; owner_recent && return 0; fi
   models_from "$home/models"
-  hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-runtime no)" || { log "couldn't wake the lead"; return 0; }
+  m="$(model_for lead)" p="$(prompt_for lead lead-runtime no)"
+  if lead_warm && hc_same "$lead" "$m" "$p"; then warm=true
+  else hc_fresh "$lead" "$m" "$p" || { log "couldn't wake the lead"; return 0; }
+  fi
   arrange
   hc send "$lead" "$(cut -f2- "$home/lead-queue" | sed 's/^/[from crew] /')" >/dev/null
   cut -f1 "$home/lead-queue" >> "$home/lead-sent"
   now="$(date +%s)"
   reasons="$(cut -f2- "$home/lead-queue" | jq -Rnc '[inputs | select(. != "")]')"
-  jq -cn --argjson ts "$now" --argjson reasons "$reasons" '{$ts, $reasons}' >> "$home/wakes.jsonl"
-  log "woke the lead: $(cut -f2- "$home/lead-queue" | cut -c1-60 | paste -sd ';' -)"
+  jq -cn --argjson ts "$now" --argjson reasons "$reasons" --argjson warm "$warm" '{$ts, $reasons, $warm}' >> "$home/wakes.jsonl"
+  log "woke the lead$([ "$warm" = false ] || echo ' in its current context'): $(cut -f2- "$home/lead-queue" | cut -c1-60 | paste -sd ';' -)"
   : > "$home/lead-queue"
   jq -n --argjson at "$now" '{slice: "lead-runtime", $at}' > "$home/slots/lead.json"
 }
