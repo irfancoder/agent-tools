@@ -256,15 +256,18 @@ hc_clear() {
 # hc_clear. Otherwise it restarts in place (name, folder, labels, parent) with
 # them swapped in its command line. Never /model, which also saves the model
 # as the user's default for every new session.
+# shellcheck disable=SC2016 # a jq program
+hc_swap='def set($f; $v): if $v == "" then . else (index($f) as $i | if $i then .[$i + 1] = $v else . + [$f, $v] end) end;
+  def swapped: .argv | set("--model"; $m) | set("--append-system-prompt-file"; $p);'
+# hc_same <terminal> [<model>] [<prompt file>]: it already runs on them.
+hc_same() {
+  hc get "$1" --json 2>/dev/null | jq -e --arg m "${2:-}" --arg p "${3:-}" "$hc_swap swapped == .argv" >/dev/null 2>&1
+}
 hc_fresh() {
-  local info same cwd name; local -a argv=() opts=()
+  local info cwd name; local -a argv=() opts=()
+  if hc_same "$@"; then hc_clear "$1"; return; fi
   info="$(hc get "$1" --json)" || return 1
-  # shellcheck disable=SC2016 # a jq program
-  local swap='def set($f; $v): if $v == "" then . else (index($f) as $i | if $i then .[$i + 1] = $v else . + [$f, $v] end) end;
-    def swapped: .argv | set("--model"; $m) | set("--append-system-prompt-file"; $p);'
-  same="$(jq --arg m "${2:-}" --arg p "${3:-}" "$swap swapped == .argv" <<<"$info")"
-  if [ "$same" = true ]; then hc_clear "$1"; return; fi
-  mapfile -t argv < <(jq -r --arg m "${2:-}" --arg p "${3:-}" "$swap swapped[]" <<<"$info")
+  mapfile -t argv < <(jq -r --arg m "${2:-}" --arg p "${3:-}" "$hc_swap swapped[]" <<<"$info")
   mapfile -t opts < <(jq -r '(.labels | to_entries[] | select(.key | IN("herdr.seen", "where") | not) | "--label", "\(.key)=\(.value)"),
     (if .parent then "--parent=\(.parent)" else "--no-parent" end)' <<<"$info")
   name="$(jq -r '.name // empty' <<<"$info")" cwd="$(jq -r .cwd <<<"$info")"
@@ -581,6 +584,21 @@ windows as $w
    | (map(.to) | max) as $end
    | "| \(.[0].subj) | \($end - .[0].from - paused(.[0].from; $end; $w) | dur) | \(map(select(building)) | length) | \(map(select(reviewing)) | length) |")
 JQ
+}
+
+# lean_settings <skill>...: Claude Code settings (JSON) that keep the owner's
+# own setup out of an agent's context, all but the skills named: their skills
+# (~/.claude/skills), plugins, and the skills and plugins synced from claude.ai.
+# Each is listed in every session's first message, about 13K tokens on a
+# well-stocked machine, which a fresh context pays for again.
+lean_settings() {
+  local cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}" plugins skills
+  plugins="$(jq -c '.enabledPlugins // {} | map_values(false)' "$cfg/settings.json" 2>/dev/null || echo '{}')"
+  skills="$(find "$cfg/skills" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | sed 's|.*/||' | jq -R . | jq -sc .)"
+  jq -cn --argjson plugins "$plugins" --argjson skills "$skills" --argjson keep "$(jq -cn '$ARGS.positional' --args "$@")" '{
+    enabledPlugins: $plugins, syncClaudeAiPlugins: false, syncClaudeAiSkills: false,
+    skillOverrides: ($skills - $keep | map({(.): "off"}) | add // {})
+  }'
 }
 
 # --- usage: tokens and API-equivalent cost, from the agents' transcripts ----
