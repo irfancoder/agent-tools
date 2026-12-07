@@ -151,12 +151,6 @@ Build from `design.md` and the prototype's markup: the components, props,
 tokens and copy it names. To compare your build, open the same state in the
 prototype at the same width. Don't copy the prototype's code into the app.
 
-**Format 1.** Designs written before format 2 have `format: 1`. They have a
-screenshot per state in `screens/<screen>-<state>.png`, linked from Screens
-and States, and the prototype is optional and only a reference. A reader that
-knows format 2 reads format 1 too: build from `design.md` and the
-screenshots.
-
 **Changing the format.** A change that existing readers would misread raises
 `format`. A reader that finds a `format` it doesn't know stops and says so.
 
