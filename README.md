@@ -89,7 +89,9 @@ Agree the goal with the lead, then leave it. The lead writes the plan, then a po
 
 - It runs each ready PR's **gate**: check-features, the hooks or unit tests, and the PR's own e2e specs with the smoke tests. Then it picks the review's tier (fast or deep) and scope (full or re-review).
 - It hands work to idle slots, each in a fresh context on the **prompt slice** for that task (`build-new`, `build-fix`, `review-full`, `review-delta`, `review-final`). Two builders work in parallel only on features marked `parallel_ok` whose `touches` don't overlap.
-- It **merges** passed PRs one at a time. A PR is rebased first if main has moved, and a deep PR waits for the whole e2e suite. On this machine, only one full e2e run happens at a time.
+- It **merges** passed PRs one at a time. A PR is rebased first if main has moved.
+- It drops gate and merge jobs whose PR has since closed or moved to a newer head, so no time goes on a commit that can't merge.
+- It never runs the whole e2e suite itself. A deep PR's reviewer runs it on the head under review with `crew e2e`, and its PASS needs it green. Every 3 merges, an idle slot gets the main check: the whole suite on main. The agent runs it as a background task and owns it until it ends, and stops it once its result can't matter. On this machine, only one full e2e run happens at a time.
 - It **wakes the lead** only for what needs judgment: your questions, re-plans, stalls, crashes and the DONE check.
 
 Review state, run logs and `e2e-green` live on a `crew-state` branch, so main changes only when real work merges.

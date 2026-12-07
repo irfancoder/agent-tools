@@ -70,9 +70,11 @@ case "$role" in
   # crew reopen: the tick back on after DONE or BLOCKED, for new work.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
     allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)" "Bash(crew gate:*)" "Bash(crew reopen:*)") ;;
-  builder) allow+=("Skill(simplify)" "Skill(simplify *)") ;;
-  # crew verdict records the review and queues the merge; crew e2e is the whole
-  # suite, one run on the machine at a time. Nobody merges a feature by hand.
+  # crew e2e is the whole suite, one run on the machine at a time: a reviewer's
+  # on a deep PR, and the main check, which builders take too when idle.
+  builder) allow+=("Skill(simplify)" "Skill(simplify *)" "Bash(crew e2e:*)") ;;
+  # crew verdict records the review and queues the merge. Nobody merges a
+  # feature by hand.
   reviewer) allow+=("Bash(crew verdict:*)" "Bash(crew e2e:*)") ;;
   *) echo "settings.sh: unknown role: $role" >&2; exit 1 ;;
 esac
