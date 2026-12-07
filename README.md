@@ -96,6 +96,8 @@ Review state, run logs and `e2e-green` live on a `crew-state` branch, so main ch
 
 A question only you can answer comes to the lead's terminal and also arrives as a `needs-decision` issue. That feature waits for you while the crew carries on with the rest. `crew status` shows every crew, and `crew stop`, `resume` and `pause` control them. `crew help` has the rest.
 
+Once the crew is DONE (or BLOCKED), the tick stops. For more work, run `crew reopen <repo>`, or tell the lead in its terminal and it runs `crew reopen` itself. The tick comes back on (with the whole crew, if it was stopped), and the lead agrees the new work with you. It then merges a `plan/reopen-<n>` PR that extends `GOAL.md`, adds features and sets STATUS back to RUNNING, and the tick builds the new features. `crew reopen --cancel` drops it. Each reopen counts as a new run for `crew usage`.
+
 ## Models and timings
 
 **Models.** Leads and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a fast review and Opus for a deep one (auth, money, migrations, large changes) and the final pass. A script picks the tier: `team pre-review` in team, and crew's gate in crew. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
