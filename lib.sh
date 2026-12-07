@@ -288,6 +288,46 @@ hc_spawn() {
     --label "herdr.space=$space" --label "herdr.tab=$(hc_id tb "$space:$tab")" -- \
     env "PATH=$(dirname "$hc_bin"):$PATH" "$@" | jq -r .address
 }
+# hc_rpc <request JSON>: one call to the core's API (`hc connect` speaks it).
+hc_rpc() { printf '%s\n' "$1" | hc connect 2>/dev/null | head -n1; }
+# hc_arrange <space> <tab key> <layout>: lay a tab's panes out as <layout>.
+# The app gives each labelled terminal a pane of its own, side by side in the
+# order it hears of them, and hc has no split command, so this rewrites the
+# tab's tree in the app's layout document (the core's "herdr-app" doc, which
+# the window follows). <layout> is a node: {"t": "<terminal address>"}, or
+# {"id": "<unique in the tab>", "row"|"column": [<node>...]}, either with "w",
+# its weight among its siblings. It waits (up to 20s) for the app to give each
+# of those terminals a pane, keeps any other pane of the tab after them, and
+# writes only over the version it read. Fails, changing nothing, if the window
+# never shows them (the app isn't open).
+hc_arrange() {
+  local tb doc new i
+  tb="$(hc_id tb "$1:$2")"
+  for ((i = 0; i < 40; i++)); do
+    doc="$(hc_rpc '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app"}}')"
+    # shellcheck disable=SC2016 # a jq program
+    new="$(jq -c --arg sp "$1" --arg tb "$tb" --argjson spec "$3" '
+      def want: [.. | objects | .t? // empty];
+      def node($ids): (if has("t") then {id: $ids[.t], type: "block", content: {terminal: .t}}
+        else (if has("row") then "row" else "column" end) as $k
+          | {id: "\($tb)-\(.id)", type: $k, children: [.[$k][] | node($ids)]} end)
+        + (if .w then {size: {weight: .w}} else {} end);
+      .result as $r
+      | first($r.value.spaces[]? | select(.id == $sp) | .tabs[] | select(.id == $tb)) as $tab
+      | [$tab.root | .. | objects | select(.type == "block" and .content.terminal)] as $blocks
+      | ($blocks | map({key: .content.terminal, value: .id}) | from_entries) as $ids
+      | ($spec | want) as $want
+      | select(all($want[]; $ids[.] != null))
+      | [$blocks[] | select(.content.terminal as $t | $want | index($t) | not) | del(.size)] as $rest
+      | ($spec | node($ids) | .id = $tb | if $rest == [] then . elif .type == "row" then .children += $rest
+          else {id: $tb, type: "row", children: ([. + {id: "\($tb)-main"}] + $rest)} end) as $root
+      | {jsonrpc: "2.0", id: 2, method: "doc.set", params: {name: "herdr-app", version: $r.version,
+          value: ($r.value | (.spaces[] | select(.id == $sp) | .tabs[] | select(.id == $tb) | .root) = $root)}}' <<<"$doc" 2>/dev/null)" || new=""
+    if [ -n "$new" ] && [ -n "$(hc_rpc "$new" | jq -r '.result.version // empty' 2>/dev/null)" ]; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
 # hc_ready <name>: wait until a new agent is ready for its first message.
 # Claude asks whether to trust a folder it hasn't seen (each exact folder, once):
 # that answer is yours, so say so and keep waiting while you answer it in the app.
