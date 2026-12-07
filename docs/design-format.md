@@ -1,4 +1,4 @@
-# The `.design/` format (v1)
+# The `.design/` format (v2)
 
 A design that has been settled before any code is written, kept in the repo
 where anyone building the UI can find it. `reka` writes it. It's meant to be
@@ -27,9 +27,13 @@ the look.
   <design-id>/                     kebab-case, e.g. csv-export
     design.md                      the handoff: frontmatter, then the body below
     ux-plan.md                     the agreed UX plan: flows, IA, states, copy
-    screens/<screen>-<state>.png   the chosen design, one image per state
-    prototype/index.html           optional, reference only
+    prototype/index.html           the chosen design, every screen and state
 ```
+
+There are no images. The prototype is the visual reference: a coding agent
+reads its markup more exactly than a picture, and anyone can render any state
+from it. Screenshots for review go in the pull request (`reka` publishes them
+to a `reka-shots` branch, so they never reach the default branch).
 
 `.design/` is committed. A design arrives through a `design/<design-id>` pull
 request, so it's reviewed like code.
@@ -51,7 +55,7 @@ frontmatter wins.
 
 ```yaml
 ---
-format: 1
+format: 2
 id: csv-export
 title: Export transactions as CSV
 status: approved
@@ -64,7 +68,7 @@ superseded_by: -
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `format` | yes | The format version. This document is version `1`. |
+| `format` | yes | The format version. This document is version `2`. |
 | `id` | yes | Same as the folder name. |
 | `title` | yes | What the design is, in a few words. |
 | `status` | yes | `draft`, `approved`, `built` or `superseded`. |
@@ -91,10 +95,13 @@ These sections, in this order:
    > something here impossible or wrong, stop and ask rather than deviating.
 2. **Summary.** What the design is for and who it's for, in two or three
    sentences.
-3. **Screens.** For each screen: its route or screen name, a screenshot, its
-   layout in words, and the existing components and tokens it uses.
+3. **Screens.** For each screen: its route or screen name, a link to it in
+   the prototype (`prototype/index.html?screen=<screen>&state=default`), its
+   layout in words, and the existing components and tokens it uses. Any
+   place it deliberately departs from them is said here.
 4. **States.** Empty, loading, error, long content, no permission, and any
-   others that apply. Each has a screenshot or an exact description.
+   others that apply. Each has an exact description and, where the
+   prototype shows it, a link to it (`?screen=<screen>&state=<state>`).
 5. **Copy.** Every user-facing string, exactly as it should appear.
 6. **Interactions.** Keyboard use, focus, transitions, and how the screen
    behaves at different sizes.
@@ -121,10 +128,34 @@ written, ask the design's owner. Don't quietly deviate. When your pull request
 ships the design, set its `status` to `built`, in both `design.md` and
 `INDEX.md`.
 
-**The prototype.** `prototype/` is standalone HTML that imports nothing from
-the app, so lint, typecheck and the build never pick it up. Use it to see how
-the design behaves; build from `design.md` and the screenshots. Don't copy the
-prototype's code into the app.
+**The prototype.** `prototype/index.html` is one standalone HTML file that
+imports nothing from the app, so lint, typecheck and the build never pick it
+up. It opens from disk, at desktop and phone width. So that it can be read as
+well as looked at:
+
+- Every state is static markup in the file, one
+  `<section data-screen="<screen>" data-state="<state>">` each, named as in
+  `design.md`. Script only shows one at a time, chosen by
+  `?screen=<screen>&state=<state>` or a small state switcher.
+- An element that stands for one of the app's components carries its name
+  and props as the app knows them: `data-component="Button"
+  data-variant="secondary"`. A component the app doesn't have yet is
+  `data-component="new:<Name>"`, and `design.md` describes it.
+- Tokens are CSS custom properties under the app's own token names, with the
+  app's values.
+- Its text is the Copy section's, exactly.
+- Behaviour it only fakes (routing, permissions, URL state) is specified in
+  Interactions, not in its script.
+
+Build from `design.md` and the prototype's markup: the components, props,
+tokens and copy it names. To compare your build, open the same state in the
+prototype at the same width. Don't copy the prototype's code into the app.
+
+**Format 1.** Designs written before format 2 have `format: 1`. They have a
+screenshot per state in `screens/<screen>-<state>.png`, linked from Screens
+and States, and the prototype is optional and only a reference. A reader that
+knows format 2 reads format 1 too: build from `design.md` and the
+screenshots.
 
 **Changing the format.** A change that existing readers would misread raises
 `format`. A reader that finds a `format` it doesn't know stops and says so.
@@ -143,7 +174,7 @@ prototype's code into the app.
 
 ````markdown
 ---
-format: 1
+format: 2
 id: csv-export
 title: Export transactions as CSV
 status: approved
@@ -170,7 +201,7 @@ what they see.
 
 ### /transactions
 
-![Transactions page with the Export button](screens/transactions-default.png)
+[In the prototype](prototype/index.html?screen=transactions&state=default)
 
 The existing transactions page, unchanged except for an **Export** button at
 the right end of the filter bar, after the date range. It uses the existing
@@ -178,7 +209,7 @@ the right end of the filter bar, after the date range. It uses the existing
 
 ### Export dialog
 
-![Export dialog](screens/export-dialog-default.png)
+[In the prototype](prototype/index.html?screen=export-dialog&state=default)
 
 A `Dialog` (existing component), 480px wide on desktop and full width on
 phones. From top to bottom: the title, a one-line summary of what will be
@@ -188,15 +219,17 @@ right-aligned.
 ## States
 
 - **Default:** the summary shows the row count and the filters in use.
-  ![](screens/export-dialog-default.png)
+  [prototype](prototype/index.html?screen=export-dialog&state=default)
 - **No rows:** the Export button on the page is disabled, with a tooltip.
-  ![](screens/transactions-empty.png)
+  [prototype](prototype/index.html?screen=transactions&state=empty)
 - **Preparing:** the primary button shows a spinner and the dialog can't be
-  closed. ![](screens/export-dialog-preparing.png)
+  closed. [prototype](prototype/index.html?screen=export-dialog&state=preparing)
 - **Over 50,000 rows:** an inline `Alert` (warning) above the actions; the
-  export still runs. ![](screens/export-dialog-large.png)
+  export still runs.
+  [prototype](prototype/index.html?screen=export-dialog&state=large)
 - **Failed:** an inline `Alert` (error) replaces the summary; the primary
-  button reads "Try again". ![](screens/export-dialog-error.png)
+  button reads "Try again".
+  [prototype](prototype/index.html?screen=export-dialog&state=error)
 - **No permission:** people without the `export` permission don't see the
   Export button.
 

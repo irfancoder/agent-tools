@@ -42,7 +42,7 @@ ux opens in its own tab. Tell it what you want designed.
 1. **Plan**: ux asks about the problem and shows you a UX plan to approve.
 2. **Pick**: you compare concepts on impeccable's decision page, steer or re-roll, and lock one.
 3. **Prototype**: ux builds the locked concept as one clickable page with every screen and state. You approve it or ask for changes.
-4. **Hand off**: ux opens a `design/<id>` pull request with screenshots of the design in its description.
+4. **Hand off**: ux opens a `design/<id>` pull request with screenshots of the design in its description. The screenshots live on the repo's `reka-shots` branch, never in the design itself: agents build from its prototype's markup.
 
 Two modes, picked at the start:
 
