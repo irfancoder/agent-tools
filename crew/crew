@@ -1441,7 +1441,21 @@ verdict_cmd() {
   fi
   touch "$home/tick.now"
 }
-replans() { main_file .agent/DECISIONS.md | grep -cE "^[-*#]* *Re-plan $1\\b" || true; } # replans <id>: re-plans of it on main
+# decision_marks <word>...: "<word> <id>" for each DECISIONS.md line on main
+# that opens with one of the words and a feature id ("Re-plan F-053 — ...").
+# A date before it is allowed ("2026-12-07 — Re-plan F-053 — ..."), as leads
+# write them; without that, a dated re-plan never counted and the feature
+# stayed due a re-plan, so crew tick never sent its fix to a builder.
+decision_marks() {
+  local w; w="$(IFS='|'; echo "$*")"
+  { main_file .agent/DECISIONS.md || true; } \
+    | { grep -oE "^[-*#]* *([0-9]{4}-[0-9]{2}-[0-9]{2}[^A-Za-z]*)?($w) F-[0-9]+" || true; } \
+    | { grep -oE "($w) F-[0-9]+\$" || true; }
+}
+replans() { decision_marks Re-plan | grep -c " $1\$" || true; } # replans <id>: re-plans of it on main
+# blocked_ids: the features blocked now, one per line: a Blocked line with no
+# Unblocked line (crew reopen's) after it.
+blocked_ids() { decision_marks Blocked Unblocked | awk '{ last[$2] = $1 } END { for (id in last) if (last[id] == "Blocked") print id }'; }
 
 # --- the merge queue: one PR at a time onto main -----------------------------
 # shellcheck disable=SC2016 # jq programs, whose $names are jq's
@@ -1631,8 +1645,8 @@ build_context() {
         [ -z "$f" ] || jq -c --argjson n "$n" '{pr: $n, merge: {status, why, log, sha}}' "$f" 2>/dev/null || true
         [ ! -f "$home/verdicts/$n.json" ] || jq -c --argjson n "$n" '{pr: $n, verdict: .}' "$home/verdicts/$n.json"
       done < <(jq -r '.[] | "\(.number) \(.headRefOid)"' <<<"$prs"))
-    { main_file .agent/DECISIONS.md || true; } | { grep -oE '^[-*#]* *Blocked F-[0-9]+' || true; } | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs]'
-    { main_file .agent/DECISIONS.md || true; } | { grep -oE '^[-*#]* *Re-plan F-[0-9]+' || true; } | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs] | group_by(.) | map({(.[0]): length}) | add // {}'
+    blocked_ids | jq -Rn '[inputs]'
+    decision_marks Re-plan | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs] | group_by(.) | map({(.[0]): length}) | add // {}'
     questions_json
     { ls "$home/stuck" 2>/dev/null || true; } | jq -Rn '[inputs]'
     { for r in "${builders[@]}"; do slot_free "$r" || jq -r '.id // empty' "$home/slots/$r.json" 2>/dev/null || true; done; } | jq -Rn '[inputs | select(. != "")]'
@@ -1934,8 +1948,8 @@ status_one() {
   ui_kv state "$(summary)"
   until="$(paused)"
   [ -z "$until" ] || ui_kv paused "$(ui_c 33 "$until")"
-  blocked="$(main_file .agent/DECISIONS.md | grep -cE 'Blocked F-[0-9]+' || true)"
-  ui_kv blocked "${blocked:-0} (Blocked entries in DECISIONS.md)"
+  blocked="$(blocked_ids | wc -l | tr -d ' ')"
+  ui_kv blocked "${blocked:-0} (Blocked in DECISIONS.md, not since Unblocked)"
   if preview_running; then ui_kv preview "$(preview_url) (main$([ ! -f "$home/preview.seeded" ] || echo ", demo data"))"
   else ui_kv preview "off (crew preview $repo)"; fi
   agents="$(terminals)"
