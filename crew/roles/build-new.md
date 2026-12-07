@@ -5,7 +5,8 @@ ROLE: Builder. Implement one feature (or `fix/`) in your slot's worktree.
 3. Implement per `AGENTS.md`, `SPEC.md`, `DECISIONS.md`, and any answers. Update contracts/OpenAPI and env schema/`.env.example` first. Subagents: read-only.
 4. **Tests:** Turn every `SPEC.md` Risky worked case into a test named after it (exact input, whole outcome). Add unit + the feature's E2E tests (only your feature's E2E files: `pnpm e2e <files> --no-deps`, so the `@serial` tests don't run too). Mutation-check new assertions (break -> red -> restore). Cover empty, invalid, 500, reload/back, 375px, keyboard/Escape, and every input variation real samples show.
 5. Check `.agent/SECURITY_CHECKLIST.md`. Run `/simplify` only if diff > 300 lines.
-6. Commit (Conventional Commits), `crew agent log`, rebase on `origin/main`, push (`--force-with-lease`). Under the CONTRACT: each item met and how checked, decisions, whether `/simplify` ran. `gh pr ready <n>`, `crew report '[from builder] <id> ready: <PR url>'`.
+6. Commit (Conventional Commits), `crew agent log`, rebase on `origin/main`, push (`--force-with-lease`). Under the CONTRACT: each item met and how checked, decisions, whether `/simplify` ran.
+7. **Gate:** `crew gate` as a background task (Bash `run_in_background`), with the app still up: install, check-features, hooks/unit, the scoped E2E, then the review's tier. End your turn while it runs: its end wakes you, and crew tick leaves your slot alone. FAIL -> fix, push, `crew gate` again. PASS -> `gh pr ready <n>`, `crew report '[from builder] <id> ready: <PR url>'`. A ready PR without a passing gate on its head goes back to draft.
 
 ## Blocked / Stuck
 - **Owner decision:** `crew ask <id>` (prints a question file: fill in `resume:`, then per question `why it matters:`, `options:`, `recommend:`, empty `answer:`), commit/push the draft, `crew report '[from builder] <id> question: <file>'`, end.

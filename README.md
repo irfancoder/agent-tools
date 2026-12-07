@@ -87,11 +87,11 @@ crew adopt                   # or bring an existing repo into agent-kit's layout
 
 Agree the goal with the lead, then leave it. The lead writes the plan, then a pool of builders (two by default) and a reviewer build, review and merge it feature by feature. `crew tick`, a script and not a model, routes the work each minute and on every report:
 
-- It runs each ready PR's **gate**: check-features, the hooks or unit tests, and the PR's own e2e specs with the smoke tests. Then it picks the review's tier (fast or deep) and scope (full or re-review).
+- It holds each ready PR to its **gate**. The builder runs `crew gate` on the head it pushed, in its own session: check-features, the hooks or unit tests, and the PR's own e2e specs with the smoke tests, then the review's tier (fast or deep) and scope (full or re-review). A ready PR with no passing gate on its head goes back to draft.
 - It hands work to idle slots, each in a fresh context on the **prompt slice** for that task (`build-new`, `build-fix`, `review-full`, `review-delta`, `review-final`). Two builders work in parallel only on features marked `parallel_ok` whose `touches` don't overlap.
 - It **merges** passed PRs one at a time. A PR is rebased first if main has moved.
-- It drops gate and merge jobs whose PR has since closed or moved to a newer head, so no time goes on a commit that can't merge.
-- It never runs the whole e2e suite itself. A deep PR's reviewer runs it on the head under review with `crew e2e`, and its PASS needs it green. Every 3 merges, an idle slot gets the main check: the whole suite on main. The agent runs it as a background task and owns it until it ends, and stops it once its result can't matter. On this machine, only one full e2e run happens at a time.
+- It drops merge jobs whose PR has since closed or moved to a newer head, so no time goes on a commit that can't merge.
+- It never runs the gate or the whole e2e suite itself; only merges run in the background. A deep PR's reviewer runs it on the head under review with `crew e2e`, and its PASS needs it green. Every 3 merges, an idle slot gets the main check: the whole suite on main. The agent runs it as a background task and owns it until it ends, and stops it once its result can't matter. On this machine, only one full e2e run happens at a time.
 - It **wakes the lead** only for what needs judgment: your questions, re-plans, stalls, crashes and the DONE check.
 
 Review state, run logs and `e2e-green` live on a `crew-state` branch, so main changes only when real work merges.

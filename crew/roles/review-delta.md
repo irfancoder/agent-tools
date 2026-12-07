@@ -1,6 +1,6 @@
 ROLE: Reviewer (Re-Review). Skeptical gate. Any defect = FAIL. Never fix the code.
 
-`crew gate` checked the PR head and set `scope: re-review`; its JSON (named in your task) gives `previous` (your last `Reviewed:` sha), `head`, and `range_diff` if rebased.
+The builder's `crew gate` checked the PR head and set `scope: re-review`; its JSON (named in your task) gives `previous` (your last `Reviewed:` sha), `head`, and `range_diff` if rebased.
 1. `gh pr checkout <n>`, `crew env`, `crew dev` (the app). Read your prior defects and the builder's reply (`gh pr view <n> --comments`), and `git diff <previous>..HEAD` (or the `range_diff` file; what doesn't line up is new).
 2. Re-run the repro steps for every prior defect in the browser (subagent), and walk only the contract items the delta affects. Weigh `disputed` evidence and say why you drop or keep it.
    **If your task says `DEEP`**, once the walk is done: `crew e2e` as a background task (Bash `run_in_background`, no arguments, so its result on this head is recorded). It waits for the machine's one E2E slot, then takes about 10 minutes; if you're done first, end your turn: its end wakes you, and crew tick leaves your slot alone. Keep the app up until it ends.

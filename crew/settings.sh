@@ -66,13 +66,14 @@ for c in "${bash_cmds[@]}"; do allow+=("Bash($c:*)"); done
 case "$role" in
   # The lead manages the issues: the owner's channel, as its reports are.
   # crew send: a task for a slot, in a fresh context, for what crew tick
-  # doesn't route; crew merge: its plan/ and lead/ PRs; crew gate: a PR's checks;
+  # doesn't route; crew merge: its plan/ and lead/ PRs; crew gate <PR>: a head's gate result;
   # crew reopen: the tick back on after DONE or BLOCKED, for new work.
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
     allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)" "Bash(crew gate:*)" "Bash(crew reopen:*)") ;;
-  # crew e2e is the whole suite, one run on the machine at a time: a reviewer's
-  # on a deep PR, and the main check, which builders take too when idle.
-  builder) allow+=("Skill(simplify)" "Skill(simplify *)" "Bash(crew e2e:*)") ;;
+  # crew gate: its own PR head's gate, before gh pr ready. crew e2e is the
+  # whole suite, one run on the machine at a time: a reviewer's on a deep PR,
+  # and the main check, which builders take too when idle.
+  builder) allow+=("Skill(simplify)" "Skill(simplify *)" "Bash(crew gate:*)" "Bash(crew e2e:*)") ;;
   # crew verdict records the review and queues the merge. Nobody merges a
   # feature by hand.
   reviewer) allow+=("Bash(crew verdict:*)" "Bash(crew e2e:*)") ;;
