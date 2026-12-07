@@ -1140,6 +1140,17 @@ kill_tree() { # kill_tree <pid>: it and everything it started
   for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do kill_tree "$c"; done
   kill "$1" 2>/dev/null || true
 }
+# merging <pr>: a merge of that PR is running, its process alive.
+merging() {
+  local -a fs; local f pid
+  shopt -s nullglob; fs=("$home"/jobs/merge/"$1"-*.json); shopt -u nullglob
+  for f in "${fs[@]}"; do
+    [ "$(job_get "$f" status)" = running ] || continue
+    pid="$(cat "${f%.json}.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
 job_kill() { local pid; pid="$(cat "${1%.json}.pid" 2>/dev/null || true)"; [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null || kill_tree "$pid"; } # job_kill <file>: its process, if alive
 # jobs_watch: the merges' watchdog (the agents watch their own runs).
 # shellcheck disable=SC2016 # jq programs, whose $names are jq's
@@ -1692,10 +1703,13 @@ tick_bookkeeping() {
 # A ready feat/ or fix/ PR needs its builder's passing gate (crew gate) on its
 # head; one without (none, failed, or stopped) is a draft again, and the
 # builders' routing sends it back.
+# A PR the merge queue is merging is left alone: the merge pushes its own
+# rebased head, which has no gate, and a draft can't merge.
 tick_gates() {
   local n sha f st
   while read -r n sha; do
     [ -n "$n" ] || continue
+    ! merging "$n" || continue
     f="$(job_file gate "$n-${sha:0:7}")" st="$(job_get "$f" status)"
     case "$st" in pass) continue ;; running) ! run_alive "$f" || continue ;; esac
     pr_draft "$n"
@@ -1770,10 +1784,15 @@ questions_json() {
   shopt -u nullglob
 }
 # main_red: the last whole-suite run on main (jobs/e2e-main names it), if it
-# failed, as JSON {sha, log, failing}; nothing if main is fine.
+# failed, as JSON {sha, log, failing}; nothing if main is fine, or if a fix for
+# that red merged: main then waits for its next main check, not another fix.
 main_red() {
-  local f; f="$(cat "$home/jobs/e2e-main" 2>/dev/null || true)"
+  local f sha; local -a ms
+  f="$(cat "$home/jobs/e2e-main" 2>/dev/null || true)"
   [ -n "$f" ] && [ "$(job_get "$f" status)" = fail ] || return 0
+  sha="$(job_get "$f" sha)"
+  shopt -s nullglob; ms=("$home"/jobs/merge/*.json); shopt -u nullglob
+  if [ ${#ms[@]} -gt 0 ] && jq -se --arg id "fix/main-e2e-${sha:0:7}" 'any(.[]; .id == $id and .status == "pass")' "${ms[@]}" >/dev/null 2>&1; then return 0; fi
   jq -c '{sha, log, failing}' "$f"
 }
 # The builders' routing, in jq over build_context: their next task, or null.
