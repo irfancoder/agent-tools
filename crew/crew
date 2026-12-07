@@ -433,6 +433,7 @@ open_crew() { # open_crew start|resume|reopen
     ui_ready "$r" "$slug-$r" "$m" || die "the $r didn't start; see the crew's space in the app"
   done
 
+  arrange
   for r in "${roles[@]:1}"; do
     hc send "$slug-$r" "[from lead] STANDBY. Reply with the one line 'ready' and wait for a task." >/dev/null
   done
@@ -1002,6 +1003,7 @@ send_task() { # send_task <slot> <slice> <task>...
   m="$(model_for "$slot" "$slice" "$task")"
   crew_layout="${crew_layout:-$(layout)}"
   hc_fresh "$slug-$slot" "$m" "$(prompt_for "$slot" "$slice" "$ui")" || die "the $slot didn't start again on $m; see the crew's space in the app"
+  arrange
   hc send "$slug-$slot" "[from lead] $task" >/dev/null
   now="$(date +%s)"
   mkdir -p "$home/slots"
@@ -1539,6 +1541,7 @@ lead_wake() {
   if [ -z "${lead_free:-}" ]; then slot_free lead || return 0; owner_recent && return 0; fi
   models_from "$home/models"
   hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-runtime no)" || { log "couldn't wake the lead"; return 0; }
+  arrange
   hc send "$lead" "$(cut -f2- "$home/lead-queue" | sed 's/^/[from crew] /')" >/dev/null
   cut -f1 "$home/lead-queue" >> "$home/lead-sent"
   now="$(date +%s)"
@@ -1792,6 +1795,29 @@ spawn_tick() {
   hc_spawn "$slug-tick" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=tick -- \
     crew tick-loop "$repo" >/dev/null
 }
+# arrange: the crew's two tabs as the owner wants them, in the background:
+# the tick over the lead (a tenth of the height), and the reviewers' stack
+# beside the builders' (equal heights). Again after any agent starts afresh:
+# its new terminal lands as one more pane on the right.
+arrange() { ( arrange_now >/dev/null 2>&1 & ) }
+arrange_now() {
+  local r t; local -a rv=() bd=()
+  addr() { hc get "$1" --json 2>/dev/null | jq -r 'select(.state == "live") | .address // empty'; }
+  t="$(addr "$slug-tick")" r="$(addr "$slug-lead")"
+  if [ -n "$t" ] && [ -n "$r" ]; then
+    hc_arrange "$space" lead "$(jq -cn --arg t "$t" --arg l "$r" '{id: "main", column: [{t: $t, w: 0.1}, {t: $l, w: 0.9}]}')"
+  fi
+  for r in "${reviewers[@]}"; do t="$(addr "$slug-$r")"; [ -z "$t" ] || rv+=("$t"); done
+  for r in "${builders[@]}"; do t="$(addr "$slug-$r")"; [ -z "$t" ] || bd+=("$t"); done
+  [ $((${#rv[@]} + ${#bd[@]})) -gt 1 ] || return 0
+  # shellcheck disable=SC2016 # a jq program
+  hc_arrange "$space" helpers "$(jq -cn --argjson rv "$(jq -cn '$ARGS.positional' --args "${rv[@]}")" \
+    --argjson bd "$(jq -cn '$ARGS.positional' --args "${bd[@]}")" '
+    def stack($xs; $id): ($xs | length) as $n | $xs | map({t: ., w: (1 / $n)})
+      | if $n == 1 then .[0] else {id: $id, column: .} end;
+    [($rv | select(length > 0) | stack(.; "reviewers")), ($bd | select(length > 0) | stack(.; "builders"))]
+    | map(. + {w: (1 / length)}) as $cols | {id: "main", row: $cols}')"
+}
 tick_running() { [ "$(hc ls --label "crew=$slug" --label role=tick --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
 reopen_msg="The owner reopened this crew: STATUS on main is DONE or BLOCKED, and there's more to do. Read the repo's .agent/ files and crew agent status, then wait for the owner to agree the new work with you here."
 
@@ -1831,7 +1857,7 @@ reopen_cmd() {
     return
   fi
   if tick_running; then ui_ok "the tick is already running; it waits for STATUS RUNNING on main"
-  else spawn_tick; ui_ok "tick: back on; it waits for STATUS RUNNING on main"; fi
+  else spawn_tick; arrange; ui_ok "tick: back on; it waits for STATUS RUNNING on main"; fi
   log "crew reopen"
   if [ "${CREW_ROLE:-}" = lead ]; then
     ui_done "Reopened. Your steps from here:"
@@ -1841,6 +1867,7 @@ reopen_cmd() {
   models_resolve "$home/models"; models_save "$home/models"
   crew_layout="$(layout)"
   hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-reopen no)" || die "couldn't restart the lead on the reopen prompt"
+  arrange
   jq -n --argjson at "$(date +%s)" '{slice: "lead-reopen", $at}' > "$home/slots/lead.json"
   hc send "$lead" "$reopen_msg" >/dev/null
   ui_done "Reopened."
