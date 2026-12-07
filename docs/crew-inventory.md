@@ -72,7 +72,7 @@ gate.
 | 2-hour stall, 3 repeated failures (lead) | `tick_lead_checks`: `STALL`, `REPEATED FAILURE` |
 | DONE check preconditions (lead) | `tick_lead_checks`: `DONE CHECK` once nothing is left and no slot or job is busy |
 | Merge plan/lead PRs (lead) | the tick runs `crew merge` on any ready one |
-| Gate the PR, read its log (lead, reviewer) | the gate job: check-features, hooks or unit tests, the PR's own e2e and the smoke tests, impeccable detect |
+| Gate the PR, read its log (lead, reviewer) | the builder's `crew gate` on its head: check-features, hooks or unit tests, the PR's own e2e and the smoke tests, impeccable detect |
 | FAST/DEEP tier: Risky features, sensitive paths, LOC (reviewer step 1) | `gate_route`; the review is sent with its tier, on its model |
 | Re-review or full: `Reviewed:` sha, range-diff, the triggers (reviewer) | `gate_route`'s scope, from crew-state's reviewed commit |
 | Merge, `crew agent pass`, the chore commit (reviewer) | `crew verdict --pass` queues the serial merge; it sets passes on crew-state |
