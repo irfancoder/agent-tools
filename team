@@ -723,7 +723,7 @@ team_design() {
   case "$sub" in check|mark-built) ;; *) die "usage: team design check|mark-built <path>" ;; esac
   f="$(design_file "${1:-}")"
   format="$(front "$f" format)" status="$(front "$f" status)" id="$(front "$f" id)"
-  case "$format" in 1|2) ;; *) die "$f is format '${format:-none}', which team doesn't know: stop and tell the user" ;; esac
+  [ "$format" = 2 ] || die "$f is format '${format:-none}', which team doesn't know: stop and tell the user"
   if [ "$sub" = check ]; then
     case "$status" in
       approved) ;;
@@ -735,7 +735,6 @@ team_design() {
     ref="$(front "$f" refs | tr -d '[]"' | cut -d, -f1 | sed 's/^ *//; s/ *$//')"
     case "$ref" in "") ref="GOAL-$id" ;; "#"*) ref="GH-${ref#\#}" ;; esac
     echo "ok: $id is approved"
-    echo "format: $format"
     echo "title: $(front "$f" title)"
     echo "covers: $(front "$f" covers)"
     echo "base: $(front "$f" base)"
