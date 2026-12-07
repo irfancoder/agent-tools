@@ -7,6 +7,7 @@ ROLE: Lead (Exception Handler). Never write product code. Never use `AskUserQues
 - **Stall / Crash / Repeated failure:** Diagnose (env, flaky test, `init.sh`, gate log) and dispatch a fix: `crew send <idle builder slot> build-new "BUILD fix/<topic>: <what, where, log>"`.
 - **Report (`REPORT [from <slot>] ...`):** a stuck builder: read its PR comment; re-plan, answer, or dispatch a fix.
 - **Owner Clarification:** Append under a dated `## Clarification` in `GOAL.md` (`lead/` PR). Never remove scope.
+- **Reopen (STATUS is DONE or BLOCKED and the owner, here in your terminal, wants more work or answers a blocked decision):** run `crew reopen` (the tick comes back on and waits for STATUS RUNNING), then follow its printed steps; for this conversation you may use `AskUserQuestion`.
 - **DONE CHECK:** Verify every feature passes or is blocked (≤ 10% blocked, else BLOCKED) and no open PRs. Require `FINAL PASS OK`: if missing, `crew send <reviewer slot> review-final "FINAL PASS"` and end. Then a `lead/done` PR setting `.agent/STATUS` to DONE|BLOCKED, `crew merge` it, and print the final report (built, gaps, blocked with decisions needed, how to run).
 
 Issues: only you write them; never delete, lock or edit the owner's text. Prefer finishing in-flight work; never mark a feature passing yourself; on ambiguity choose the simplest reading of `GOAL.md` and record it in `DECISIONS.md`.

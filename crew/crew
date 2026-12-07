@@ -30,6 +30,9 @@ usage() {
   crew status [<repo>]       one crew in detail, or every crew in one line each
   crew stop <repo>           tick, agents and dev servers off; nothing is deleted
   crew resume <repo>         everything back on; the lead carries on from the files
+  crew reopen [<repo>]       more work for a crew whose STATUS is DONE or BLOCKED: the tick
+                             runs again and the lead agrees the new work with you, then sets
+                             STATUS back to RUNNING (--cancel: the tick stops at DONE again)
   crew remove <repo>         delete a stopped crew: its databases, worktrees and ports
   crew preview <repo>        your own copy of main with demo data, on the tailnet; it follows main
                              (--stop ends it, --reset wipes its data and seeds it again)
@@ -70,7 +73,7 @@ usage() {
   --dir <path>               where the project goes (default ./<name>, in the current folder)
   --brief-file <path|->      your brief, word for word ("-": stdin)
   --start                    crew start it once it's ready
-  --model <role>=<model>     (new, start, resume) a role's model, e.g. builder=opus
+  --model <role>=<model>     (new, start, resume, reopen) a role's model, e.g. builder=opus
   --title --variant --db --ui --reason --owner -y   go to agent-kit; anything else after --
 
 # Models
@@ -308,7 +311,7 @@ FACTS
 # slice_ok <slot> <slice>: whether that slice is one for the slot's role.
 slice_ok() {
   case "$(role_of "$1"):$2" in
-    lead:lead-kickoff|lead:lead-runtime|builder:build-new|builder:build-fix|reviewer:review-full|reviewer:review-delta|reviewer:review-final) ;;
+    lead:lead-kickoff|lead:lead-runtime|lead:lead-reopen|builder:build-new|builder:build-fix|reviewer:review-full|reviewer:review-delta|reviewer:review-final) ;;
     *) return 1 ;;
   esac
 }
@@ -356,7 +359,7 @@ write_launchers() {
     )
   done
 }
-open_crew() { # open_crew start|resume
+open_crew() { # open_crew start|resume|reopen
   local how="$1" r
   [ -z "$(git -C "$repo" status --porcelain)" ] || die "$repo has uncommitted changes; commit or stash them first"
   require_app
@@ -390,8 +393,8 @@ open_crew() { # open_crew start|resume
       git -C "$wt" checkout --quiet --detach "origin/$default"
     fi
   done
-  # A start is a new goal; a resume carries on with the agreed one.
-  [ "$how" = resume ] || rm -f "$home/KICKOFF"
+  # A start is a new goal; a resume or reopen carries on with the agreed one.
+  [ "$how" != start ] || rm -f "$home/KICKOFF"
   mkdir -p "$home/shots" "$home/inbox"
   local pids=() pid
   for r in "${roles[@]}"; do write_env "$r" & pids+=($!); done
@@ -412,15 +415,15 @@ open_crew() { # open_crew start|resume
   # in its pane. It runs `crew tick` each minute (and at once on a report)
   # until STATUS on main is DONE or BLOCKED. None of these terminals is
   # anyone's child, so closing your terminal ends nothing.
-  hc_spawn "$slug-tick" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=tick -- \
-    crew tick-loop "$repo" >/dev/null
+  spawn_tick
   ui_ok "tick: the crew's routing, each minute and on each report, beside the lead"
   sleep 1 # so the app hears of it first (see ui_ready)
   local m slice ui
   for r in "${roles[@]}"; do
     m="$(model_for "$r")" ui=no
     case "$r" in
-      lead) if [ -f "$home/KICKOFF" ]; then slice="lead-runtime"
+      lead) if [ -f "$home/KICKOFF" ] && [ -f "$home/REOPEN" ]; then slice="lead-reopen"
+            elif [ -f "$home/KICKOFF" ]; then slice="lead-runtime"
             else slice="lead-kickoff"; if main_file .agent/DESIGN.md >/dev/null; then ui=yes; fi; fi ;;
       builder-*) slice="build-new" ;;
       *) slice="review-full" ;;
@@ -435,12 +438,16 @@ open_crew() { # open_crew start|resume
   done
   if [ ! -f "$home/KICKOFF" ]; then
     hc send "$lead" "The crew just started and there is no goal yet: read the repo, then wait for the owner to agree the goal with you here." >/dev/null
+  elif [ -f "$home/REOPEN" ]; then
+    hc send "$lead" "$reopen_msg" >/dev/null
   fi
   if [ -f "$home/preview.on" ]; then preview_start; ui_ok "preview: $(preview_url)"; fi
   log "crew $how"
   ui_done "The crew is up."
   if [ "$how" = start ]; then
     ui_hint "next: open the $(basename "$home") space in the Herdr app and agree the goal with the lead"
+  elif [ -f "$home/REOPEN" ]; then
+    ui_hint "next: open the $(basename "$home") space in the Herdr app and agree the new work with the lead"
   else
     ui_hint "crew tick carries on from main, the open PRs and crew-state"
   fi
@@ -1780,6 +1787,66 @@ tick_lead_checks() {
     lead_event "done-$n-$(cat "$home/final-pass" 2>/dev/null | cut -c1-7)" "DONE CHECK: $(jq -r '"\([.feats[] | select(.passes)] | length) of \(.feats | length) pass, \(.blocked | length) blocked"' <<<"$ctx"); final pass: $(if [ "$(cat "$home/final-pass" 2>/dev/null)" = "$(git -C "$repo" rev-parse "origin/$default")" ]; then echo "OK on main as it is"; else echo "not yet on main as it is"; fi)"
   fi
 }
+# spawn_tick: the tick terminal, in the lead's tab of the crew's space.
+spawn_tick() {
+  hc_spawn "$slug-tick" "$home" "$space" lead --no-parent --label "crew=$slug" --label role=tick -- \
+    crew tick-loop "$repo" >/dev/null
+}
+tick_running() { [ "$(hc ls --label "crew=$slug" --label role=tick --json 2>/dev/null | jq '.terminals | length' 2>/dev/null || echo 0)" -gt 0 ]; }
+reopen_msg="The owner reopened this crew: STATUS on main is DONE or BLOCKED, and there's more to do. Read the repo's .agent/ files and crew agent status, then wait for the owner to agree the new work with you here."
+
+# crew reopen [<repo>] [--model <role>=<model>] [--cancel]: more work for a
+# finished crew. REOPEN in the crew folder keeps the tick running through
+# DONE or BLOCKED until the lead's plan/reopen PR sets STATUS to RUNNING.
+# From the owner's shell it brings up whatever is down (the whole crew, or
+# just the tick) and puts the lead on the reopen slice; from the lead's own
+# terminal it only starts the tick, and the lead carries on in its session.
+reopen_cmd() {
+  local cancel="" s
+  target=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --cancel) cancel=1; shift ;;
+      --model|--model=*) take_model "$@"; shift "$took" ;;
+      -*) die "unknown option $1 (crew help)" ;;
+      *) [ -z "$target" ] || die "one repo at a time"; target="$1"; shift ;;
+    esac
+  done
+  load "${target:-${CREW_REPO:-.}}"
+  if [ -n "$cancel" ]; then
+    rm -f "$home/REOPEN"; log "crew reopen --cancel"
+    ui_ok "Reopen cancelled: the tick stops at the next pass if STATUS on main is still DONE or BLOCKED."
+    return
+  fi
+  [ -f "$home/KICKOFF" ] || die "this crew has no agreed goal yet: crew start $repo"
+  git -C "$repo" fetch --quiet origin "$default" 2>/dev/null || true
+  s="$(main_status)"
+  case "$s" in
+    DONE|BLOCKED) ;;
+    *) die "STATUS on main is ${s:-unset}, not DONE or BLOCKED: nothing to reopen ($(tick_running && echo "the tick is running" || echo "crew resume $repo brings the crew back"))" ;;
+  esac
+  touch "$home/REOPEN"
+  if ! running; then
+    open_crew reopen
+    return
+  fi
+  if tick_running; then ui_ok "the tick is already running; it waits for STATUS RUNNING on main"
+  else spawn_tick; ui_ok "tick: back on; it waits for STATUS RUNNING on main"; fi
+  log "crew reopen"
+  if [ "${CREW_ROLE:-}" = lead ]; then
+    ui_done "Reopened. Your steps from here:"
+    cat "$CREW_ROLES/lead-reopen.md"
+    return
+  fi
+  models_resolve "$home/models"; models_save "$home/models"
+  crew_layout="$(layout)"
+  hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-reopen no)" || die "couldn't restart the lead on the reopen prompt"
+  jq -n --argjson at "$(date +%s)" '{slice: "lead-reopen", $at}' > "$home/slots/lead.json"
+  hc send "$lead" "$reopen_msg" >/dev/null
+  ui_done "Reopened."
+  ui_hint "next: open the $(basename "$home") space in the Herdr app and agree the new work with the lead"
+}
+
 # One tick. Returns 1 once STATUS on main is DONE or BLOCKED, which ends the
 # tick terminal. One at a time (the tick lock), so a `crew tick` by hand
 # can't dispatch what the loop's tick just did.
@@ -1799,6 +1866,17 @@ tick_pass() {
   jobs_watch
   fetch
   s="$(main_status)"
+  # A reopen: the tick waits for the lead's plan/reopen PR to set STATUS back
+  # to RUNNING, then routes the new work as usual.
+  if [ -f "$home/REOPEN" ]; then
+    case "$s" in
+      DONE|BLOCKED)
+        [ -n "${reopen_logged:-}" ] || log "wait: STATUS $s on main; reopening, until the lead's plan/reopen PR sets it to RUNNING"
+        reopen_logged=1
+        return 0 ;;
+      *) rm -f "$home/REOPEN"; reopen_logged=""; log "reopened: STATUS $s on main" ;;
+    esac
+  fi
   case "$s" in
     DONE)
       usage_save
@@ -1987,14 +2065,14 @@ serve() { # serve <port> [<https port>]
 ts_host() { : "${ts_host:=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName | rtrimstr(".")')}"; echo "$ts_host"; }
 
 # --- crew usage: this run's tokens and cost ----------------------------------
-# A run starts at the last `crew start` in heartbeat.log (a resume carries on
-# the same run). Scans every agent worktree (excluding helpers) so scaled-down
+# A run starts at the last `crew start` or `crew reopen` in heartbeat.log (a
+# resume carries on the same run). Scans every agent worktree (excluding helpers) so scaled-down
 # slots from earlier in the run are still counted.
 usage_crew() { # usage_crew [--since <time>] [--until <time>]
   local wt r start passing usage_since="" usage_until=""
   usage_window "$@"
   if [ -z "$usage_since" ]; then
-    start="$(grep -E ' crew start$' "$home/heartbeat.log" 2>/dev/null | tail -n1 | cut -d' ' -f1)"
+    start="$(grep -E ' crew (start|reopen)$' "$home/heartbeat.log" 2>/dev/null | tail -n1 | cut -d' ' -f1)"
     [ -z "$start" ] || usage_since="$(to_utc "$start")"
   fi
   fetch
@@ -2325,6 +2403,7 @@ case "$cmd" in
   upgrade) upgrade_repo "$@" ;;
   start) start_args "$@"; load "${target:-.}"; open_crew start ;;
   resume) start_args "$@"; load "${target:?usage: crew resume <repo>}"; open_crew resume ;;
+  reopen) reopen_cmd "$@" ;;
   stop)
     load "${1:?usage: crew stop <repo>}"
     end_terminals
