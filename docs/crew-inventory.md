@@ -78,7 +78,7 @@ gate.
 | Merge, `crew agent pass`, the chore commit (reviewer) | `crew verdict --pass` queues the serial merge; it sets passes on crew-state |
 | `crew record fail`, the clerk's review/ PRs (reviewer) | crew-state: no PR at all |
 | MAIN CHECK, e2e-green (reviewer) | the tick sends an idle slot the main check (`e2e-main`); its `crew e2e` moves e2e-green on crew-state |
-| DEEP waits for the whole e2e suite (reviewer) | the reviewer runs `crew e2e` on the head; `crew verdict --pass` needs it green |
+| SUITE (Risky feature or sensitive path) waits for the whole e2e suite (reviewer) | the reviewer runs `crew e2e` on the head; `crew verdict --pass` needs it green |
 | One heavy e2e run at a time (implicit) | the e2e lock (`crew e2e`) |
 | Detach and free a branch for another worktree (implicit) | `free_branch` before each dispatch |
 | A gate that dies or hangs (none) | the watchdog: kill, retry once, then `CRASHED` to the lead |
