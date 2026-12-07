@@ -20,6 +20,7 @@ usage() {
 # Usage
   reka start [--model ux=<model>]       open reka on the current repo (one per repo), from a terminal in the app
   reka times                            how long it took, from this repo's timings
+  reka shots <id> <png>...              publish screenshots for a design's pull request (ux runs it)
   reka impeccable                       the impeccable skill's installed and tested versions
   reka impeccable use <ver|tested|latest>  install that impeccable version for Claude Code
   reka version                          the installed version (also -v, --version)
@@ -120,11 +121,55 @@ start_reka() {
   ui_hint "hc kill ${t}ux ends it."
 }
 
+# reka shots <id> <png>...: commits the screenshots to the repo's reka-shots
+# branch, which shares no history with the default branch, so a pull request
+# can show them without them reaching the repo's code. Built in a throwaway
+# index: the worktree and its branch are untouched. Each file is stored as
+# <id>/<time>/<its folder>-<its name> (<screen>-<state>-1440x900.png from
+# impeccable shot's layout), and a ![](url) line printed for each, at the
+# commit pushed.
+shots_branch=reka-shots
+reka_shots() {
+  local id="${1:-}"; [ $# -eq 0 ] || shift
+  [ -n "$id" ] && [ $# -gt 0 ] || die "usage: reka shots <id> <png>..."
+  case "$id" in *[!a-z0-9-]*) die "the id is kebab-case: $id" ;; esac
+  local f; for f in "$@"; do
+    [ -f "$f" ] || die "no file at $f"
+    case "$f" in *.png) ;; *) die "not a png: $f" ;; esac
+  done
+  this_repo >/dev/null
+  local parent="" nwo stamp idx tree commit name blob path paths=()
+  if git ls-remote --exit-code --heads origin "$shots_branch" >/dev/null 2>&1; then
+    git fetch -q origin "refs/heads/$shots_branch" || die "couldn't fetch $shots_branch"
+    parent="$(git rev-parse FETCH_HEAD)"
+  fi
+  nwo="$(gh repo view --json nameWithOwner -q .nameWithOwner)" || die "gh can't see this repo on GitHub"
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  idx="$(mktemp)"
+  if [ -n "$parent" ]; then GIT_INDEX_FILE="$idx" git read-tree "$parent"
+  else GIT_INDEX_FILE="$idx" git read-tree --empty; fi
+  for f in "$@"; do
+    name="$(basename "$(dirname "$f")")-$(basename "$f")"
+    path="$id/$stamp/$name"
+    blob="$(git hash-object -w "$f")"
+    GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "100644,$blob,$path"
+    paths+=("$path")
+  done
+  tree="$(GIT_INDEX_FILE="$idx" git write-tree)"; rm -f "$idx"
+  commit="$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "shots: $id")"
+  git push -q origin "$commit:refs/heads/$shots_branch" \
+    || die "couldn't push $shots_branch (someone else pushed it first? run it again)"
+  for path in "${paths[@]}"; do
+    printf '![](https://github.com/%s/blob/%s/%s?raw=true)\n' "$nwo" "$commit" "$path"
+  done
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   start) start_reka "$@" ;;
   time) time_hook ;;
   impeccable) impeccable_cmd "$@" ;;
+  shots) reka_shots "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   version|-v|--version) echo "reka $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
