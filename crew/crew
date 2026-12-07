@@ -49,14 +49,15 @@ usage() {
   crew agent <cmd> [args]    status|show|pass|unpass|fail|log: features and review state (crew-state)
   crew send <slot> <slice> <task>
                              a slot's next task in a fresh context, on that prompt slice
-                             (lead-kickoff|lead-runtime, build-new|build-fix, review-full|-delta|-final)
+                             (lead-kickoff|lead-runtime, build-new|build-fix, review-full|-delta|-final, e2e-main)
   crew report <line>         a crewmate's report: crew tick routes on it, and wakes the lead if it must
   crew ask <id>              a question file for the owner, ready to fill in
   crew verdict <id> --pass|--fail --pr <n> --scope full|re-review [--spec]
                              (a reviewer) record the review; a pass queues the serial merge
   crew merge <PR>            (the lead) merge a plan/ or lead/ PR, once its .agent/ checks pass
   crew gate <PR>             a PR's gate: its result, or queue it (crew tick queues every ready PR's)
-  crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time
+  crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time;
+                             with no args, its result on this commit is recorded (a deep PASS needs it)
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
                              task so its session tracks it (wait: until it answers; stop: free the ports)
@@ -91,8 +92,9 @@ features=.agent/feature_list.json
 # of one (lead, builder-1, reviewer-2).
 roles=(lead builder-1 builder-2 reviewer-1) # the slots: set_slots replaces it from the crew folder
 # crew's own workers, each with a worktree (wt-<name>), ports and a database:
-# the gate, the background e2e runs and the merge queue.
-helpers=(gate e2e merge)
+# the gate and the merge queue. The whole e2e suite isn't one: an agent runs
+# it (crew e2e) and owns its result.
+helpers=(gate merge)
 role_of() { echo "${1%-[0-9]*}"; } # role_of <slot>: builder-2 -> builder
 # set_slots [<builders> <reviewers>]: the slots, from these counts or the crew
 # folder's pools file (default 2 and 1). At most 6 agents, so they and the
@@ -199,7 +201,7 @@ layout() {
 # agent-kit, the newest v0.x release (agent-kit --help, agent-kit adopt --help).
 agent_kit() { pnpm --config.dlx-cache-max-age=0 dlx github:irfancoder/agent-kit#semver:^0 "$@"; }
 crews() { for d in "$(herdr-wt dir)"/*/wt-lead; do [ -d "$d" ] && dirname "$d"; done; }
-port_of() { # port_of <slot> web|api: the helpers (gate, e2e, merge) come after the slots
+port_of() { # port_of <slot> web|api: the helpers (gate, merge) come after the slots
   local -a all=("${roles[@]}" "${helpers[@]}"); local i
   for i in "${!all[@]}"; do [ "${all[i]}" = "$1" ] && break; done
   echo $((base + i * 10 + $([ "$2" = api ] && echo 1 || echo 0)))
@@ -311,7 +313,7 @@ FACTS
 # slice_ok <slot> <slice>: whether that slice is one for the slot's role.
 slice_ok() {
   case "$(role_of "$1"):$2" in
-    lead:lead-kickoff|lead:lead-runtime|lead:lead-reopen|builder:build-new|builder:build-fix|reviewer:review-full|reviewer:review-delta|reviewer:review-final) ;;
+    lead:lead-kickoff|lead:lead-runtime|lead:lead-reopen|builder:build-new|builder:build-fix|reviewer:review-full|reviewer:review-delta|reviewer:review-final|builder:e2e-main|reviewer:e2e-main) ;;
     *) return 1 ;;
   esac
 }
@@ -985,7 +987,7 @@ send_task() { # send_task <slot> <slice> <task>...
   shift 2 || true
   task="$*"; task="${task#"[from lead] "}"
   [[ " ${roles[*]} " == *" $slot "* ]] || die "usage: crew send <slot> <slice> <task> (slots: ${roles[*]})"
-  slice_ok "$slot" "$slice" || die "$slice isn't a slice for $slot (lead: lead-kickoff|lead-runtime; builder: build-new|build-fix; reviewer: review-full|review-delta|review-final)"
+  slice_ok "$slot" "$slice" || die "$slice isn't a slice for $slot (lead: lead-kickoff|lead-runtime; builder: build-new|build-fix|e2e-main; reviewer: review-full|review-delta|review-final|e2e-main)"
   [ -n "$task" ] || die "usage: crew send $slot $slice <task>"
   st="$(hc_status "$slug-$slot")"
   case "$st" in
@@ -993,6 +995,7 @@ send_task() { # send_task <slot> <slice> <task>...
     "") die "the $slot isn't running ($slug-$slot)" ;;
     *) die "the $slot is $st: send it a task only once it's idle (hc read $slug-$slot shows why)" ;;
   esac
+  ! e2e_busy "$slot" || die "the $slot is waiting on its whole e2e suite (crew e2e); a new task would end it"
   models_from "$home/models"
   id="$(task_id "$task")"
   if [ -n "$id" ] && [ "$slot" != lead ]; then
@@ -1016,9 +1019,10 @@ send_task() { # send_task <slot> <slice> <task>...
 }
 last_task() { jq -r '.task // empty' "$home/slots/$1.json" 2>/dev/null || true; } # last_task <slot>
 # slot_free <slot>: idle in hc, and not just sent a task (its status lags).
+# A slot whose agent waits, idle, for its whole e2e suite to end isn't free.
 slot_free() {
   case "$(hc_status "$slug-$1")" in idle|done) ;; *) return 1 ;; esac
-  [ "$(( $(date +%s) - $(jq -r '.at // 0' "$home/slots/$1.json" 2>/dev/null || echo 0) ))" -ge 45 ]
+  [ "$(( $(date +%s) - $(jq -r '.at // 0' "$home/slots/$1.json" 2>/dev/null || echo 0) ))" -ge 45 ] && ! e2e_busy "$1"
 }
 
 # --- crew report, crew ask: a crewmate's word to crew tick ------------------
@@ -1092,24 +1096,24 @@ merge_pr() { # merge_pr <PR url or number>
   echo "merged: $(jq -r .url <<<"$info")"
 }
 
-# --- jobs: the gate, the background e2e runs and the merge queue ------------
+# --- jobs: the gate and the merge queue -------------------------------------
 # Each is a JSON file, jobs/<kind>/<key>.json, that crew tick starts in the
 # background (one per kind at a time, each in its own worktree) and watches:
 #   gate   a ready PR's head: install, check-features, the pre-commit hooks or
 #          unit tests, the PR's own e2e specs and the smoke tests, impeccable's
 #          detector on a UI feature; then its tier (fast|deep) and scope
 #          (full|re-review) for the review. A red gate turns the PR to draft.
-#   e2e    the whole suite on a deep PR's head (its merge waits for it) or on
-#          main (the main check), one at a time on the machine (the e2e lock).
 #   merge  a passed PR, serially: rebased on main if main moved (then the
 #          smoke tests), squash-merged, and passes on crew-state.
-# status: queued, running, pass, fail, or crashed. The watchdog: a running job
-# whose process died, or that ran past its timeout, is killed (with its
-# children) and crashed, and runs once more; a second crash wakes the lead.
+# status: queued, running, pass, fail, crashed, or superseded (its PR closed or
+# has a newer head: see jobs_supersede). The watchdog: a running job whose
+# process died, or that ran past its timeout, is killed (with its children)
+# and crashed, and runs once more; a second crash wakes the lead.
+# The whole e2e suite is no job: an agent runs it and owns it (crew e2e).
 # Playwright's workers for the whole e2e suite (crew_env's PW_WORKERS, 2, is
 # for scoped runs). The e2e lock keeps it to one such run on the machine.
 full_workers=4
-job_timeout() { case "$1" in gate) echo 900 ;; e2e) echo 5400 ;; *) echo 1800 ;; esac; }
+job_timeout() { case "$1" in gate) echo 900 ;; *) echo 1800 ;; esac; }
 job_file() { echo "$home/jobs/$1/$2.json"; } # job_file <kind> <key>
 job_get() { jq -r --arg k "$2" '.[$k] // empty' "$1" 2>/dev/null || true; } # job_get <file> <field>
 job_set() { # job_set <file> <jq program> [<jq args>...]: rewritten in one rename
@@ -1160,7 +1164,7 @@ jobs_watch() {
 # shellcheck disable=SC2016 # jq programs, whose $names are jq's
 jobs_work() {
   local kind f next nb now; now="$(date +%s)"
-  for kind in gate e2e merge; do
+  for kind in gate merge; do
     next=""
     shopt -s nullglob
     for f in "$home/jobs/$kind"/*.json; do
@@ -1178,6 +1182,27 @@ jobs_work() {
     "${kind}_run" "$next" </dev/null >/dev/null 2>&1 &
     echo $! > "${next%.json}.pid"
   done
+}
+# jobs_supersede <open PRs JSON>: a queued gate or merge job, or a running
+# gate, whose PR closed or has a newer head can't lead to a merge: superseded,
+# and a running one killed, so the queue only holds heads that can still
+# merge. (A running merge pushes its own rebased head: it's left alone.) The
+# e2e jobs of an older crew, from before agents ran the whole suite, go too.
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
+jobs_supersede() {
+  local f kind pr sha st pid
+  while read -r f; do
+    [ -n "$f" ] || continue
+    kind="$(job_get "$f" kind)" pr="$(job_get "$f" pr)" sha="$(job_get "$f" sha)" st="$(job_get "$f" status)"
+    if [ "$kind" != e2e ]; then
+      [ "$kind:$st" != merge:running ] && [[ "$pr" =~ ^[0-9]+$ ]] || continue
+      ! jq -e --argjson n "$pr" --arg sha "$sha" 'any(.[]; .number == $n and .headRefOid == $sha)' <<<"$1" >/dev/null || continue
+    fi
+    pid="$(cat "${f%.json}.pid" 2>/dev/null || true)"
+    if [ "$st" = running ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then kill_tree "$pid"; fi
+    job_set "$f" --argjson now "$(date +%s)" '.status = "superseded" | .ended_at = $now' || continue
+    log "superseded: $kind $(job_get "$f" key) ($([ "$kind" = e2e ] && echo "agents run the whole suite now" || echo "#$pr closed or has a newer head than ${sha:0:7}"))"
+  done < <(jobs_with '*' 'queued|running')
 }
 # in_wt <helper> <ref...>: cd to its worktree, at that commit, with the crew's
 # environment (for gh and pushes), its .env and the project installed. Nothing
@@ -1353,42 +1378,91 @@ gate_cmd() {
   echo "queued: the gate for #$n at ${sha:0:7} (crew tick runs it; crew gate $n shows it)"
 }
 pr_draft() { ghr pr ready "$1" --repo "$ghname" --undo >/dev/null 2>&1 || true; } # pr_draft <n>: back to draft
-e2e_queue_pr() { job_queue e2e "pr-${2:0:7}" "$(jq -nc --argjson pr "$1" --arg sha "$2" --arg url "$3" '{what: "pr", $sha, $pr, $url}')"; } # e2e_queue_pr <n> <sha> <url>
 pr_id() { if [[ "$1" =~ ^feat/(F-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$1"; fi; } # pr_id <branch>: feature id, else the branch
 
-# --- e2e (stage B): the whole suite, one run on this machine at a time ---------
-# On a deep PR's head (queued with its review; its merge waits for it), and on
-# main every few merges (the main check, which keeps e2e-green on crew-state).
-# shellcheck disable=SC2016 # jq programs, whose $names are jq's
-e2e_run() { # e2e_run <job file>
-  local f="$1" sha what out failing
-  sha="$(job_get "$f" sha)" what="$(job_get "$f" what)" out="${f%.json}.log"
-  (
-    lock_take e2e 3600 || { echo "== the e2e lock stayed busy"; exit 1; }
-    trap 'lock_drop e2e' EXIT
-    echo "== checkout"
-    local -a ref=(); [ "$what" = main ] || ref=("pull/$(job_get "$f" pr)/head")
-    in_wt e2e "$sha" "${ref[@]}" || exit 1
-    if has_script e2e; then echo "== whole e2e suite"; PW_WORKERS="$full_workers" pnpm e2e || exit 1
-    else echo "== no e2e suite (package.json has no e2e script)"; fi
-    echo "== done"
-  ) > "$out" 2>&1
-  if [ "$(last_step "$out")" = "done" ]; then
-    if [ "$what" = main ]; then ( eval "$(crew_env e2e)"; state_green "$sha" ) || true; fi
-    log "e2e: $what at ${sha:0:7} green"
-    job_done "$f" pass
-  else
-    failing="$(grep -E '^\s+[0-9]+\) |✘' "$out" | head -n 10 | sed 's/^ *//' || true)"
-    log "e2e: $what at ${sha:0:7} RED"
-    job_done "$f" fail --arg failing "$failing" '.failing = $failing'
-  fi
+# --- crew e2e: the whole suite, run and owned by an agent -------------------
+# Nothing runs it in the background for the agents: the reviewer of a deep PR
+# runs it on the head it reviews (its PASS needs it green), and a slot sent the
+# main check runs it on main (which keeps e2e-green on crew-state). The agent
+# starts it as a Claude Code background task, so its session tracks it and
+# wakes when it ends, and stops it once it can't matter (a FAIL found by
+# other means): no run is ever left going on a head that can't merge. It runs
+# in the agent's checkout against the agent's app (crew dev), one run on the
+# machine at a time (the e2e lock).
+# With no arguments, on a checkout with no changes, its result on that commit
+# is recorded in e2e/<sha>.json: {sha, status (running, pass, fail, stopped),
+# slot, pid, main, log, failing, queued_at, started_at, ended_at}. While it
+# runs, its slot isn't free (slot_free), though its agent may be idle until
+# it ends.
+e2e_file() { echo "$home/e2e/$1.json"; } # e2e_file <sha>
+# e2e_alive <record>: running, and its process still is.
+e2e_alive() {
+  local pid
+  [ "$(job_get "$1" status)" = running ] || return 1
+  pid="$(job_get "$1" pid)"; [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
+e2e_busy() { # e2e_busy <slot>: a run of that slot's is going
+  local f; shopt -s nullglob
+  for f in "$home"/e2e/*.json; do
+    if [ "$(job_get "$f" slot)" = "$1" ] && e2e_alive "$f"; then shopt -u nullglob; return 0; fi
+  done
+  shopt -u nullglob; return 1
+}
+# shellcheck disable=SC2016 # jq programs, whose $names are jq's
 e2e_cmd() { # crew e2e [<args>]: pnpm e2e in this checkout, holding the e2e lock
   load "${CREW_REPO:-.}"
+  if [ $# -gt 0 ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "not recorded: $([ $# -gt 0 ] && echo "arguments ($*)" || echo "uncommitted changes"); waiting for the machine's e2e slot..." >&2
+    lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
+    trap 'lock_drop e2e' EXIT
+    PW_WORKERS="$full_workers" pnpm e2e "$@"
+    return
+  fi
+  local sha f out main=false rc=0 failing
+  sha="$(git rev-parse HEAD)" || die "crew e2e: not in a git checkout"
+  f="$(e2e_file "$sha")" out="$home/e2e/$sha.log"
+  case "$(job_get "$f" status)" in
+    pass) echo "already green on ${sha:0:7}: $out"; return 0 ;;
+    running) ! e2e_alive "$f" || die "the $(job_get "$f" slot) is running it on ${sha:0:7} already: $out" ;;
+  esac
+  fetch
+  [ "$sha" != "$(git -C "$repo" rev-parse "origin/$default")" ] || main=true
+  mkdir -p "$home/e2e"
+  jq -n --arg sha "$sha" --arg slot "${CREW_SLOT:-}" --argjson pid "$$" --argjson main "$main" --arg log "$out" --argjson now "$(date +%s)" \
+    '{$sha, status: "running", $slot, $pid, $main, $log, failing: null, queued_at: $now, started_at: null, ended_at: null}' > "$f"
+  # Stopped (TaskStop, ^C): the suite with it, and the record says so.
+  e2e_stop() {
+    local c; for c in $(ps -A -o pid= -o ppid= | awk -v p="$$" '$2 == p { print $1 }'); do kill_tree "$c"; done
+    job_set "$f" --argjson now "$(date +%s)" '.status = "stopped" | .ended_at = $now' || true
+    lock_drop e2e; exit 143
+  }
+  trap e2e_stop TERM INT HUP
   echo "waiting for the machine's e2e slot..." >&2
-  lock_take e2e 3600 || die "the e2e lock stayed busy for an hour"
+  if ! lock_take e2e 3600; then
+    job_set "$f" --argjson now "$(date +%s)" '.status = "stopped" | .ended_at = $now' || true
+    die "the e2e lock stayed busy for an hour; nothing ran"
+  fi
   trap 'lock_drop e2e' EXIT
-  PW_WORKERS="$full_workers" pnpm e2e "$@"
+  job_set "$f" --argjson now "$(date +%s)" '.started_at = $now' || true
+  echo "== whole e2e suite on ${sha:0:7} (log: $out)"
+  if has_script e2e; then
+    # In the background and waited on, so a stop reaches e2e_stop at once.
+    ( PW_WORKERS="$full_workers" pnpm e2e 2>&1 | tee "$out" ) &
+    wait $! || rc=$?
+  else echo "no e2e suite (package.json has no e2e script)" | tee "$out"; fi
+  if [ "$rc" = 0 ]; then
+    job_set "$f" --argjson now "$(date +%s)" '.status = "pass" | .ended_at = $now' || true
+    if $main; then ( [ -n "${GH_TOKEN:-}" ] || eval "$(crew_env state)"; state_green "$sha" ) || true; fi
+    log "e2e: green on $([ "$main" = true ] && echo main || echo "a PR head") ${sha:0:7} (${CREW_SLOT:-by hand})"
+    echo "GREEN: the whole e2e suite on ${sha:0:7}"
+  else
+    failing="$(grep -E '^\s+[0-9]+\) |✘' "$out" | head -n 10 | sed 's/^ *//' || true)"
+    job_set "$f" --arg failing "$failing" --argjson now "$(date +%s)" '.status = "fail" | .failing = $failing | .ended_at = $now' || true
+    log "e2e: RED on $([ "$main" = true ] && echo main || echo "a PR head") ${sha:0:7} (${CREW_SLOT:-by hand})"
+    echo "RED: the whole e2e suite on ${sha:0:7}. Failing:"; echo "$failing"; echo "log: $out"
+  fi
+  touch "$home/tick.now"
+  return "$rc"
 }
 
 # --- crew verdict: a review, recorded; a pass goes to the merge queue --------
@@ -1419,6 +1493,8 @@ verdict_cmd() {
     grep -qE "Reviewed: *${sha:0:7}" <<<"$comment" || die "FAIL needs your defects comment on #$pr first, its last line 'Reviewed: $sha'"
     if $spec && ! grep -q '(spec)' <<<"$comment"; then die "--spec, but no defect in your comment is marked (spec)"; fi
     pr_draft "$pr"
+  elif [ "$(job_get "$gate" tier)" = deep ] && [ "$(job_get "$(e2e_file "$sha")" status)" != pass ]; then
+    die "#$pr is deep: a PASS needs the whole e2e suite green on ${sha:0:7}. Run crew e2e (no arguments) in your checkout of it, as a background task, and record the verdict once it's green; a red suite is a FAIL."
   fi
   mkdir -p "$home/verdicts"
   jq -n --arg sha "$sha" --arg verdict "$want" --arg scope "$scope" --argjson spec "$spec" --argjson at "$(date +%s)" \
@@ -1439,7 +1515,7 @@ verdict_cmd() {
     job_queue merge "$pr-${sha:0:7}" "$(jq -c --arg id "$id" --arg tier "$(job_get "$gate" tier)" --arg title "$(ghr pr view "$pr" --repo "$ghname" --json title --jq .title)" \
       '{pr: .number, url, sha: .headRefOid, branch: .headRefName, $id, $tier, $title}' <<<"$info")"
     timings_note "[from reviewer] $id PASS: $url $kind"
-    echo "recorded; queued for the serial merge$([ "$(job_get "$gate" tier)" = deep ] && echo ", once the whole e2e suite on ${sha:0:7} is green")"
+    echo "recorded; queued for the serial merge"
   fi
   touch "$home/tick.now"
 }
@@ -1462,20 +1538,9 @@ blocked_ids() { decision_marks Blocked Unblocked | awk '{ last[$2] = $1 } END { 
 # --- the merge queue: one PR at a time onto main -----------------------------
 # shellcheck disable=SC2016 # jq programs, whose $names are jq's
 merge_run() { # merge_run <job file>
-  local f="$1" n sha id tier title branch out e2e why="" new_head rebased=false
+  local f="$1" n sha id tier title branch out why="" new_head rebased=false
   n="$(job_get "$f" pr)" sha="$(job_get "$f" sha)" id="$(job_get "$f" id)" tier="$(job_get "$f" tier)"
   title="$(job_get "$f" title)" branch="$(job_get "$f" branch)" out="${f%.json}.log"
-  # A deep PR merges once the whole suite passed on its head.
-  if [ "$tier" = deep ]; then
-    e2e="$(job_file e2e "pr-${sha:0:7}")"
-    case "$(job_get "$e2e" status)" in
-      pass) ;;
-      fail|crashed) why="the whole e2e suite failed on ${sha:0:7}: $(job_get "$e2e" log)" ;;
-      *) e2e_queue_pr "$n" "$sha" "$(job_get "$f" url)"
-         job_set "$f" --argjson t $(($(date +%s) + 60)) '.status = "queued" | .not_before = $t' || true
-         return ;;
-    esac
-  fi
   if [ -z "$why" ]; then
     local wf="${f%.json}.why" rf="${f%.json}.rebased"; rm -f "$wf" "$rf"
     (
@@ -1513,7 +1578,8 @@ merge_run() { # merge_run <job file>
       git fetch --quiet origin "$default"
       if [[ "$id" =~ ^F-[0-9]+$ ]]; then state_feature "$id" '.passes = true' || echo "merged, but passes isn't on crew-state yet"; fi
       state_log "merge | $id | #$n merged at $(git rev-parse --short "origin/$default")" || true
-      # main's code is the head the whole suite passed on: e2e-green moves with it.
+      # main's code is the head the whole suite passed on (a deep PASS needs
+      # it): e2e-green moves with it.
       if [ "$tier" = deep ] && [ "$new_head" = "$sha" ]; then state_green "$(git rev-parse "origin/$default")" || true; fi
       git checkout --quiet --detach "origin/$default"
       echo "== done"
@@ -1616,8 +1682,8 @@ on_slot() {
 }
 free_slot() { local r; for r in "$@"; do if slot_free "$r"; then echo "$r"; return; fi; done; } # free_slot <slot>...: the first free one
 # A PR whose head passed the gate and has no verdict yet goes to a free
-# reviewer, on the slice for its scope; a deep one also starts the whole e2e
-# suite on its head, which its merge waits for.
+# reviewer, on the slice for its scope; on a deep one, the reviewer also runs
+# the whole e2e suite on its head (crew e2e), which its PASS needs.
 tick_reviews() {
   local n sha url f r tier scope id
   while read -r n sha url; do
@@ -1628,7 +1694,6 @@ tick_reviews() {
     [ -z "$(on_slot "$url")" ] || continue
     r="$(free_slot "${reviewers[@]}")"; [ -n "$r" ] || return 0
     tier="$(job_get "$f" tier)" scope="$(job_get "$f" scope)" id="$(job_get "$f" id)"
-    if [ "$tier" = deep ]; then e2e_queue_pr "$n" "$sha" "$url"; fi
     send_task "$r" "$([ "$scope" = re-review ] && echo review-delta || echo review-full)" \
       "REVIEW $url$([ "$tier" = deep ] && echo " DEEP"). $id. Gate: $f" >/dev/null && log "review: #$n ($id, $tier, $scope) to $r"
   done < <(jq -r '.[] | select((.headRefName | test("^(feat|fix)/")) and (.isDraft | not)) | "\(.number) \(.headRefOid) \(.url)"' <<<"$1")
@@ -1673,12 +1738,13 @@ questions_json() {
   done | jq -s .
   shopt -u nullglob
 }
-# main_red: the last main check, if it failed on main as it is now or since
-# e2e-green, as JSON {sha, log, failing}; nothing if main is fine.
+# main_red: the last whole-suite run on main, if it failed, as JSON {sha, log,
+# failing}; nothing if main is fine.
 main_red() {
-  local f; f="$(newest "$home"/jobs/e2e/main-*.json)"
-  [ -n "$f" ] && [ "$(job_get "$f" status)" = fail ] || return 0
-  jq -c '{sha, log, failing}' "$f"
+  local -a fs; shopt -s nullglob; fs=("$home"/e2e/*.json); shopt -u nullglob
+  [ ${#fs[@]} -gt 0 ] || return 0
+  jq -sc '[.[] | select(.main and (.status == "pass" or .status == "fail"))] | sort_by(.ended_at) | last
+    | select(. != null and .status == "fail") | {sha, log, failing}' "${fs[@]}" 2>/dev/null || true
 }
 # The builders' routing, in jq over build_context: their next task, or null.
 #   1. main's whole e2e suite is red, and no fix/ PR is on it yet
@@ -1750,16 +1816,24 @@ tick_builds() { # tick_builds <context>
     log "build: $id ($slice) to $r"
   done
 }
-# The main check: every 3 merges since e2e-green, the whole suite on main.
+# The main check: every 3 merges since e2e-green, the whole suite on main, by
+# an idle slot (a reviewer first), which owns the run. One at a time, and once
+# per main commit (again if its run was stopped).
 tick_main_check() {
-  local green main n
+  local green main n f r
   main="$(git -C "$repo" rev-parse "origin/$default")"
   green="$(state_show e2e-green | tr -d '[:space:]' || true)"
   [ "$green" != "$main" ] || return 0
   if [ -n "$green" ] && git -C "$repo" cat-file -e "$green^{commit}" 2>/dev/null; then n="$(git -C "$repo" rev-list --count "$green..$main")"
   else n="$(state_show PROGRESS.md | grep -c ' | merge | ' || true)"; fi
   [ "$n" -ge 3 ] || return 0
-  job_queue e2e "main-${main:0:7}" "$(jq -nc --arg sha "$main" --arg url "https://github.com/$ghname/tree/${main:0:7}" '{what: "main", $sha, $url}')"
+  f="$(e2e_file "$main")"
+  case "$(job_get "$f" status)" in pass|fail) return 0 ;; esac
+  ! e2e_alive "$f" || return 0
+  [ -z "$(on_slot "E2E main ")" ] || return 0
+  r="$(free_slot "${reviewers[@]}" "${builders[@]}")"; [ -n "$r" ] || return 0
+  send_task "$r" e2e-main "E2E main ${main:0:7}: the main check, the whole e2e suite on $default at $main ($n merges since e2e-green)" >/dev/null \
+    && log "main check: ${main:0:7} to $r"
 }
 # What only the lead can do: owner questions, re-plans, stalls, repeated
 # failures and the DONE check.
@@ -1926,9 +2000,11 @@ tick_pass() {
       return 1 ;;
     BLOCKED) usage_save; metrics_save; log "stop: STATUS $s"; return 1 ;;
   esac
+  prs="$(ghr pr list --repo "$ghname" --state open --json number,url,title,headRefName,headRefOid,isDraft,updatedAt 2>/dev/null)" || prs=""
+  [ -z "$prs" ] || jobs_supersede "$prs"
   jobs_work
   [ -z "$(paused)" ] || return 0
-  prs="$(ghr pr list --repo "$ghname" --state open --json number,url,title,headRefName,headRefOid,isDraft,updatedAt 2>/dev/null)" || { log "skip: couldn't list the PRs"; return 0; }
+  [ -n "$prs" ] || { log "skip: couldn't list the PRs"; return 0; }
   feats="$(features_main)"
   crew_layout="${crew_layout:-$(layout)}"
   tick_inbox
@@ -2143,7 +2219,7 @@ metrics_json() {
   jq -n \
     --arg slug "$slug" --arg repo "$repo" --argjson now "$(date +%s)" \
     --slurpfile feats <(features_main) \
-    --slurpfile gates <(slurp "$home"/jobs/gate/*.json) --slurpfile e2es <(slurp "$home"/jobs/e2e/*.json) \
+    --slurpfile gates <(slurp "$home"/jobs/gate/*.json) --slurpfile e2es <(slurp "$home"/e2e/*.json) \
     --slurpfile merges <(slurp "$home"/jobs/merge/*.json) \
     --slurpfile tasks <(slurp "$home/tasks.jsonl") --slurpfile wakes <(slurp "$home/wakes.jsonl") \
     --argjson rate_limits "${pauses:-0}" '
