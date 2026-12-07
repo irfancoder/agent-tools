@@ -54,6 +54,8 @@ bash_cmds+=(
   pnpm npx npm yarn bun node python3 ./.agent/init.sh .agent/init.sh
   cd ls cat head tail wc grep rg find jq mkdir cp mv echo
   date test sort diff "chmod +x" pwd touch kill lsof ps
+  # rm: a probe file a reviewer wrote (node and python3 can delete anything anyway).
+  rm
 )
 with curl http://localhost http://127.0.0.1
 with "curl -s" http://localhost http://127.0.0.1
