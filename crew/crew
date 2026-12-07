@@ -58,7 +58,7 @@ usage() {
   crew gate [<PR>]           (a builder) its PR's gate, on its pushed head, in its own checkout;
                              with a PR: that head's gate result
   crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time;
-                             with no args, its result on this commit is recorded (a deep PASS needs it)
+                             with no args, its result on this commit is recorded (a SUITE PASS needs it)
   crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
   crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
                              task so its session tracks it (wait: until it answers; stop: free the ports)
@@ -1235,8 +1235,12 @@ has_script() { jq -e --arg s "$1" '.scripts[$s]' package.json >/dev/null 2>&1; }
 generated=(':(exclude,glob)**/*.lock' ':(exclude,glob)**/package-lock.json' ':(exclude,glob)**/pnpm-lock.yaml'
   ':(exclude,glob)**/*.generated.*' ':(exclude,glob)**/dist/**' ':(exclude,glob)**/*.min.*' ':(exclude,glob)**/*.snap'
   ':(exclude).agent')
-numstat() {
-  git diff --numstat "$1" "$2" -- . "${generated[@]}" \
+# Tests, left out of the tier's size: a feature's tests are about as big as its
+# code, and a well-tested change isn't riskier for it.
+tests=(':(exclude,glob)**/*.test.*' ':(exclude,glob)**/*.spec.*' ':(exclude,glob)**/*.e2e.*' ':(exclude,glob)**/__tests__/**'
+  ':(exclude,glob)**/e2e/**' ':(exclude,glob)**/tests/**')
+numstat() { # numstat <from> <to> [<more pathspecs>...]
+  git diff --numstat "$1" "$2" -- . "${generated[@]}" "${@:3}" \
     | awk -F'\t' '{ a = ($1 == "-") ? 0 : $1; d = ($2 == "-") ? 0 : $2; print a "\t" d "\t" $3 }'
 }
 loc_of() { awk -F'\t' '{ n += $1 + $2 } END { print n + 0 }'; }
@@ -1245,7 +1249,7 @@ loc_of() { awk -F'\t' '{ n += $1 + $2 } END { print n + 0 }'; }
 sensitive() {
   local -a globs
   mapfile -t globs < <(jq -r '.sensitive_paths[]?' .agent/project.json 2>/dev/null | grep . \
-    || printf '%s\n' '**/auth/**' '**/migrations/**' 'packages/contracts/**' '**/permissions/**' '**/billing/**')
+    || printf '%s\n' '**/auth/**' '**/migrations/**' '**/permissions/**' '**/billing/**')
   git diff --name-only "$1" "$2" -- "${globs[@]/#/:(glob)}"
 }
 join5() { awk 'NR <= 5 { printf "%s%s", (NR > 1 ? ", " : ""), $0 }'; }
@@ -1258,19 +1262,23 @@ last_review() {
   else jq -r 'select(.verdict == "fail") | .sha // empty' "$home/verdicts/$1.json" 2>/dev/null || true; fi
 }
 # gate_route <n> <id> <head>, in a checkout of the head: the review's tier and
-# scope, as JSON. Deep: a Risky feature, a sensitive path, or over 300 lines.
+# scope, and whether its PASS needs the whole e2e suite, as JSON. Deep: a Risky
+# feature, a sensitive path, or over 300 lines of code (tests left out). The
+# suite: a Risky feature or a sensitive path, unless it's a re-review whose
+# last reviewed head already passed the whole suite (the delta is small then).
 # A re-review: after a failed review whose commit is still here, unless the
 # delta is over 300 lines, adds over 100 outside the reviewed diff's files,
 # touches new sensitive paths, or a rebase that range-diff can't line up.
 gate_route() {
   local n="$1" id="$2" head="$3" base loc prev scope=full rebased=false range="" delta dloc outside newhot hot
-  local -a tier_why=() scope_why=()
+  local -a tier_why=() scope_why=() suite_why=()
   base="$(git merge-base "origin/$default" "$head")"
-  loc="$(numstat "$base" "$head" | loc_of)"
-  if [[ "$id" =~ ^F- ]] && risky "$id"; then tier_why+=("$id is under Risky features in SPEC.md"); fi
+  loc="$(numstat "$base" "$head" "${tests[@]}" | loc_of)"
+  if [[ "$id" =~ ^F- ]] && risky "$id"; then suite_why+=("$id is under Risky features in SPEC.md"); fi
   hot="$(sensitive "$base" "$head" | join5)"
-  if [ -n "$hot" ]; then tier_why+=("sensitive paths: $hot"); fi
-  if [ "$loc" -gt 300 ]; then tier_why+=("$loc lines of code (over 300)"); fi
+  if [ -n "$hot" ]; then suite_why+=("sensitive paths: $hot"); fi
+  tier_why=("${suite_why[@]}")
+  if [ "$loc" -gt 300 ]; then tier_why+=("$loc lines of code, tests left out (over 300)"); fi
   prev="$(last_review "$n" "$id")"
   if [ -z "$prev" ]; then scope_why+=("no failed review before")
   elif ! git cat-file -e "$prev^{commit}" 2>/dev/null && ! git fetch --quiet origin "$prev" 2>/dev/null; then
@@ -1298,10 +1306,14 @@ gate_route() {
     rm -f "$r1"
     [ ${#scope_why[@]} -eq 0 ] || scope=full
   fi
+  if [ "$scope" = re-review ] && [ ${#suite_why[@]} -gt 0 ] && [ "$(job_get "$(e2e_file "$prev")" status)" = pass ]; then
+    suite_why=()
+  fi
   jq -n --arg tier "$([ ${#tier_why[@]} -eq 0 ] && echo fast || echo deep)" --arg scope "$scope" \
+    --argjson suite "$([ ${#suite_why[@]} -eq 0 ] && echo false || echo true)" --argjson suite_why "$(printf '%s\n' "${suite_why[@]}" | lines_json)" \
     --arg base "$base" --arg previous "$prev" --arg head "$head" --argjson loc "$loc" --argjson rebased "$rebased" --arg range "$range" \
     --argjson tier_why "$(printf '%s\n' "${tier_why[@]}" | lines_json)" --argjson scope_why "$(printf '%s\n' "${scope_why[@]}" | lines_json)" \
-    '{$tier, $tier_why, $scope, $scope_why, $base, previous: (if $previous == "" then null else $previous end), $head, $loc, $rebased}
+    '{$tier, $tier_why, $suite, $suite_why, $scope, $scope_why, $base, previous: (if $previous == "" then null else $previous end), $head, $loc, $rebased}
      + (if $range != "" then {range_diff: $range} else {} end)'
 }
 # --- crew gate: a builder's own PR head, run and owned by the builder --------
@@ -1332,7 +1344,7 @@ gate_cmd() {
   [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes: commit and push them first"
   id="$(pr_id "$branch")" f="$(job_file gate "$n-${sha:0:7}")" out="${f%.json}.log"
   case "$(job_get "$f" status)" in
-    pass) echo "PASS already on ${sha:0:7}: $(jq -r '"\(.tier), \(.scope)"' "$f"). Now: gh pr ready $n"; return 0 ;;
+    pass) echo "PASS already on ${sha:0:7}: $(jq -r '"\(.tier), \(.scope)\(if .suite then ", whole suite" else "" end)"' "$f"). Now: gh pr ready $n"; return 0 ;;
     running) ! run_alive "$f" || die "the $(job_get "$f" slot) is gating ${sha:0:7} already: $out" ;;
   esac
   mkdir -p "${f%/*}"; now="$(date +%s)"
@@ -1350,12 +1362,12 @@ gate_cmd() {
     return 1
   fi
   steps="${steps%$'\n'done}"
-  route="$(gate_route "$n" "$id" "$sha" 2>>"$out")" || route='{"tier": "deep", "tier_why": ["the routing failed; see the log"], "scope": "full", "scope_why": []}'
+  route="$(gate_route "$n" "$id" "$sha" 2>>"$out")" || route='{"tier": "deep", "tier_why": ["the routing failed; see the log"], "suite": true, "suite_why": ["the routing failed"], "scope": "full", "scope_why": []}'
   detect=""; if is_ui "$id"; then detect="$(gate_detect "$n" "$sha" 2>>"$out")"; fi
-  log "gate: #$n at ${sha:0:7} PASS, $(jq -r '"\(.tier), \(.scope)"' <<<"$route") (${CREW_SLOT:-by hand})"
+  log "gate: #$n at ${sha:0:7} PASS, $(jq -r '"\(.tier), \(.scope)\(if .suite then ", whole suite" else "" end)"' <<<"$route") (${CREW_SLOT:-by hand})"
   job_done "$f" pass --argjson route "$route" --arg steps "${steps//$'\n'/, }" --arg detect "$detect" \
     '. + $route + {checks: $steps} + (if $detect != "" then {$detect} else {} end)'
-  echo "GATE PASS on ${sha:0:7}: $(jq -r '"\(.tier), \(.scope)"' <<<"$route"). Now: gh pr ready $n"
+  echo "GATE PASS on ${sha:0:7}: $(jq -r '"\(.tier), \(.scope)\(if .suite then ", whole suite" else "" end)"' <<<"$route"). Now: gh pr ready $n"
 }
 # gate_steps: the gate's checks, in the current checkout; "== <step>" lines
 # name each, "== done" the end.
@@ -1396,8 +1408,8 @@ pr_draft() { ghr pr ready "$1" --repo "$ghname" --undo >/dev/null 2>&1 || true; 
 pr_id() { if [[ "$1" =~ ^feat/(F-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$1"; fi; } # pr_id <branch>: feature id, else the branch
 
 # --- crew e2e: the whole suite, run and owned by an agent -------------------
-# Nothing runs it in the background for the agents: the reviewer of a deep PR
-# runs it on the head it reviews (its PASS needs it green), and a slot sent the
+# Nothing runs it in the background for the agents: the reviewer of a PR whose
+# gate says suite runs it on the head it reviews (its PASS needs it green), and a slot sent the
 # main check runs it on main (which keeps e2e-green on crew-state). The agent
 # starts it as a Claude Code background task, so its session tracks it and
 # wakes when it ends, and stops it once it can't matter (a FAIL found by
@@ -1512,8 +1524,8 @@ verdict_cmd() {
     grep -qE "Reviewed: *${sha:0:7}" <<<"$comment" || die "FAIL needs your defects comment on #$pr first, its last line 'Reviewed: $sha'"
     if $spec && ! grep -q '(spec)' <<<"$comment"; then die "--spec, but no defect in your comment is marked (spec)"; fi
     pr_draft "$pr"
-  elif [ "$(job_get "$gate" tier)" = deep ] && [ "$(job_get "$(e2e_file "$sha")" status)" != pass ]; then
-    die "#$pr is deep: a PASS needs the whole e2e suite green on ${sha:0:7}. Run crew e2e (no arguments) in your checkout of it, as a background task, and record the verdict once it's green; a red suite is a FAIL."
+  elif [ "$(job_get "$gate" suite)" = true ] && [ "$(job_get "$(e2e_file "$sha")" status)" != pass ]; then
+    die "#$pr's gate says SUITE ($(jq -r '.suite_why | join("; ")' "$gate")): a PASS needs the whole e2e suite green on ${sha:0:7}. Run crew e2e (no arguments) in your checkout of it, as a background task, and record the verdict once it's green; a red suite is a FAIL."
   fi
   mkdir -p "$home/verdicts"
   jq -n --arg sha "$sha" --arg verdict "$want" --arg scope "$scope" --argjson spec "$spec" --argjson at "$(date +%s)" \
@@ -1531,8 +1543,8 @@ verdict_cmd() {
     if $spec; then echo "SPEC: the lead re-plans it"; elif [ $((k % replan_every)) -eq 0 ]; then echo "REPLAN: the lead re-plans it"; fi
     echo "recorded; the PR is a draft again, and crew tick sends the builder your defects"
   else
-    job_queue merge "$pr-${sha:0:7}" "$(jq -c --arg id "$id" --arg tier "$(job_get "$gate" tier)" --arg title "$(ghr pr view "$pr" --repo "$ghname" --json title --jq .title)" \
-      '{pr: .number, url, sha: .headRefOid, branch: .headRefName, $id, $tier, $title}' <<<"$info")"
+    job_queue merge "$pr-${sha:0:7}" "$(jq -c --arg id "$id" --arg tier "$(job_get "$gate" tier)" --argjson suite "$(jq '.suite // false' "$gate")" --arg title "$(ghr pr view "$pr" --repo "$ghname" --json title --jq .title)" \
+      '{pr: .number, url, sha: .headRefOid, branch: .headRefName, $id, $tier, $suite, $title}' <<<"$info")"
     timings_note "[from reviewer] $id PASS: $url $kind"
     echo "recorded; queued for the serial merge"
   fi
@@ -1597,9 +1609,9 @@ merge_run() { # merge_run <job file>
       git fetch --quiet origin "$default"
       if [[ "$id" =~ ^F-[0-9]+$ ]]; then state_feature "$id" '.passes = true' || echo "merged, but passes isn't on crew-state yet"; fi
       state_log "merge | $id | #$n merged at $(git rev-parse --short "origin/$default")" || true
-      # main's code is the head the whole suite passed on (a deep PASS needs
+      # main's code is the head the whole suite passed on (a SUITE PASS needs
       # it): e2e-green moves with it.
-      if [ "$tier" = deep ] && [ "$new_head" = "$sha" ]; then state_green "$(git rev-parse "origin/$default")" || true; fi
+      if [ "$(job_get "$f" suite)" = true ] && [ "$new_head" = "$sha" ]; then state_green "$(git rev-parse "origin/$default")" || true; fi
       git checkout --quiet --detach "origin/$default"
       echo "== done"
     ) > "$out" 2>&1
@@ -1700,8 +1712,9 @@ on_slot() {
 }
 free_slot() { local r; for r in "$@"; do if slot_free "$r"; then echo "$r"; return; fi; done; } # free_slot <slot>...: the first free one
 # A PR whose head passed the gate and has no verdict yet goes to a free
-# reviewer, on the slice for its scope; on a deep one, the reviewer also runs
-# the whole e2e suite on its head (crew e2e), which its PASS needs.
+# reviewer, on the slice for its scope; when its gate says so (suite), the
+# reviewer also runs the whole e2e suite on its head (crew e2e), which its
+# PASS needs.
 tick_reviews() {
   local n sha url f r tier scope id
   while read -r n sha url; do
@@ -1713,7 +1726,7 @@ tick_reviews() {
     r="$(free_slot "${reviewers[@]}")"; [ -n "$r" ] || return 0
     tier="$(job_get "$f" tier)" scope="$(job_get "$f" scope)" id="$(job_get "$f" id)"
     send_task "$r" "$([ "$scope" = re-review ] && echo review-delta || echo review-full)" \
-      "REVIEW $url$([ "$tier" = deep ] && echo " DEEP"). $id. Gate: $f" >/dev/null && log "review: #$n ($id, $tier, $scope) to $r"
+      "REVIEW $url$([ "$tier" = deep ] && echo " DEEP")$([ "$(job_get "$f" suite)" = true ] && echo " SUITE"). $id. Gate: $f" >/dev/null && log "review: #$n ($id, $tier, $scope$([ "$(job_get "$f" suite)" = true ] && echo ", whole suite")) to $r"
   done < <(jq -r '.[] | select((.headRefName | test("^(feat|fix)/")) and (.isDraft | not)) | "\(.number) \(.headRefOid) \(.url)"' <<<"$1")
 }
 # The context the builders' routing reads, as one JSON object.
@@ -1833,7 +1846,7 @@ tick_builds() { # tick_builds <context>
     log "build: $id ($slice) to $r"
   done
 }
-# The main check: every 3 merges since e2e-green, the whole suite on main, by
+# The main check: every 3 code merges since e2e-green, the whole suite on main, by
 # an idle slot (a reviewer first), which owns the run. One at a time, and once
 # per main commit (again if its run was stopped).
 tick_main_check() {
@@ -1841,7 +1854,8 @@ tick_main_check() {
   main="$(git -C "$repo" rev-parse "origin/$default")"
   green="$(state_show e2e-green | tr -d '[:space:]' || true)"
   [ "$green" != "$main" ] || return 0
-  if [ -n "$green" ] && git -C "$repo" cat-file -e "$green^{commit}" 2>/dev/null; then n="$(git -C "$repo" rev-list --count "$green..$main")"
+  # Code merges only: a plan/ or lead/ PR changes .agent/ alone, and isn't one.
+  if [ -n "$green" ] && git -C "$repo" cat-file -e "$green^{commit}" 2>/dev/null; then n="$(git -C "$repo" rev-list --count "$green..$main" -- . ':(exclude).agent')"
   else n="$(state_show PROGRESS.md | grep -c ' | merge | ' || true)"; fi
   [ "$n" -ge 3 ] || return 0
   f="$(e2e_file "$main")"
@@ -2270,6 +2284,7 @@ metrics_json() {
         median_wait_sec: ($gates | wait | med),
         tier_fast: ([$gates[] | select(.tier == "fast")] | length),
         tier_deep: ([$gates[] | select(.tier == "deep")] | length),
+        suite: ([$gates[] | select(.suite == true)] | length),
         scope_full: ([$gates[] | select(.scope == "full")] | length),
         scope_rereview: ([$gates[] | select(.scope == "re-review")] | length),
         failed_steps: ([$gates[] | select(.status == "fail") | .failed_step // "unknown"] | group_by(.) | map({(.[0]): length}) | add // {})

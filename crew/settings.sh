@@ -71,7 +71,7 @@ case "$role" in
   lead) for s in create edit comment close reopen; do allow+=("Bash(gh issue $s:*)"); done
     allow+=(AskUserQuestion "Bash(crew send:*)" "Bash(crew merge:*)" "Bash(crew gate:*)" "Bash(crew reopen:*)") ;;
   # crew gate: its own PR head's gate, before gh pr ready. crew e2e is the
-  # whole suite, one run on the machine at a time: a reviewer's on a deep PR,
+  # whole suite, one run on the machine at a time: a reviewer's on a SUITE PR,
   # and the main check, which builders take too when idle.
   builder) allow+=("Skill(simplify)" "Skill(simplify *)" "Bash(crew gate:*)" "Bash(crew e2e:*)") ;;
   # crew verdict records the review and queues the merge. Nobody merges a
