@@ -87,7 +87,7 @@ crew adopt                   # or bring an existing repo into agent-kit's layout
 
 Agree the goal with the lead, then leave it. The lead writes the plan, then a pool of builders (two by default) and a reviewer build, review and merge it feature by feature. `crew tick`, a script and not a model, routes the work each minute and on every report:
 
-- It holds each ready PR to its **gate**. The builder runs `crew gate` on the head it pushed, in its own session: check-features, the hooks or unit tests, and the PR's own e2e specs with the smoke tests, then the review's tier (fast or deep) and scope (full or re-review). A ready PR with no passing gate on its head goes back to draft.
+- It holds each ready PR to its **gate**. The builder runs `crew gate` on the head it pushed, in its own session: check-features, the product layer, the hooks or unit tests, and the PR's own e2e specs with the smoke tests, then the review's tier (fast or deep) and scope (full or re-review). A ready PR with no passing gate on its head goes back to draft.
 - It hands work to idle slots, each in a fresh context on the **prompt slice** for that task (`build-new`, `build-fix`, `review-full`, `review-delta`, `review-final`). Two builders work in parallel only on features marked `parallel_ok` whose `touches` don't overlap.
 - It **merges** passed PRs one at a time. A PR is rebased first if main has moved.
 - It drops merge jobs whose PR has since closed or moved to a newer head, so no time goes on a commit that can't merge.
@@ -95,7 +95,9 @@ Agree the goal with the lead, then leave it. The lead writes the plan, then a po
 - It **wakes the lead** only for what needs judgment: your questions, re-plans, stalls, crashes and the DONE check.
   A wake reuses the lead's current context while that is still cached (under 55 minutes since its last call) and under 60K tokens (`CREW_LEAD_KEEP`); otherwise the lead starts fresh.
 
-Every agent starts without your own skills, plugins and claude.ai connectors (all but `impeccable`), so each fresh context loads about a third fewer tokens. Your settings, CLAUDE.md and the repo's own skills and `.mcp.json` still apply.
+Every agent starts without your own skills, plugins and claude.ai connectors (all but `impeccable` and `product-translate`), so each fresh context loads about a third fewer tokens. Your settings, CLAUDE.md and the repo's own skills and `.mcp.json` still apply.
+
+**The product layer.** agent-kit projects carry `.agent/product/`: what the app does now, in plain language, for you, a client, or a PM agent writing tickets without reading the code. The `product-translate` skill (in the project's `.claude/skills/`) holds its format. The crew keeps it current: the lead bootstraps it with you at kickoff for an adopted app, and names in each feature the product features it changes (`product`). The builder updates those files in the same PR (`crew gate` fails a feature PR that doesn't touch them), and the reviewer checks them against what it walked. A PM agent reads it first and the code only as a last resort, and records what it had to find there.
 
 Review state, run logs and `e2e-green` live on a `crew-state` branch, so main changes only when real work merges.
 

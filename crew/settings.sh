@@ -24,9 +24,10 @@ bash_cmds=()
 with() { local p="$1" w; shift; for w in "$@"; do bash_cmds+=("$p $w"); done; }
 
 allow=(Read Edit Write Glob Grep WebSearch WebFetch Task Agent TodoWrite)
-# The skills the roles run: /impeccable for design work and its detector.
+# The skills the roles run: /impeccable for design work and its detector,
+# /product-translate for the product layer (.agent/product/, agent-kit's).
 # The builder's /simplify is in its extras.
-for k in impeccable; do allow+=("Skill($k)" "Skill($k *)"); done
+for k in impeccable product-translate; do allow+=("Skill($k)" "Skill($k *)"); done
 # impeccable's own launcher, which its setup (`<skill dir>/scripts/impeccable
 # context`), detect and shot steps run. The skill dir is an absolute path
 # known only at run time (~/.claude/skills on homenix, .agents/skills in a
