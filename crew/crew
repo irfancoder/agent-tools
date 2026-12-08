@@ -1986,7 +1986,7 @@ spawn_tick() {
     crew tick-loop "$repo" >/dev/null
 }
 # arrange: the crew's two tabs as the owner wants them, in the background:
-# the tick over the lead (a tenth of the height), and the reviewers' stack
+# the tick over the lead (15% of the height), and the reviewers' stack
 # beside the builders' (equal heights). Again after any agent starts afresh:
 # its new terminal lands as one more pane on the right.
 arrange() { ( arrange_now >/dev/null 2>&1 & ) }
@@ -1995,7 +1995,7 @@ arrange_now() {
   addr() { hc get "$1" --json 2>/dev/null | jq -r 'select(.state == "live") | .address // empty'; }
   t="$(addr "$slug-tick")" r="$(addr "$slug-lead")"
   if [ -n "$t" ] && [ -n "$r" ]; then
-    hc_arrange "$space" lead "$(jq -cn --arg t "$t" --arg l "$r" '{id: "main", column: [{t: $t, w: 0.1}, {t: $l, w: 0.9}]}')"
+    hc_arrange "$space" lead "$(jq -cn --arg t "$t" --arg l "$r" '{id: "main", column: [{t: $t, w: 0.15}, {t: $l, w: 0.85}]}')"
   fi
   for r in "${reviewers[@]}"; do t="$(addr "$slug-$r")"; [ -z "$t" ] || rv+=("$t"); done
   for r in "${builders[@]}"; do t="$(addr "$slug-$r")"; [ -z "$t" ] || bd+=("$t"); done
