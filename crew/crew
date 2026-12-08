@@ -349,8 +349,10 @@ write_launchers() {
   local r role lean
   ghr api user --jq '"\(.login) \(.id)"' > "$home/identity" || die "the token in $tokenfile can't read its own GitHub user"
   # Each role's settings, plus the owner's own skills and plugins left out of
-  # its context (lean_settings), all but impeccable, which the roles run.
-  lean="$(lean_settings impeccable)"
+  # its context (lean_settings), all but the ones the roles run: impeccable,
+  # and product-translate (the project carries its own; a same-named one of the
+  # owner's must not switch it off).
+  lean="$(lean_settings impeccable product-translate)"
   for role in lead builder reviewer; do
     jq -s '.[0] * .[1]' "$CREW_SETTINGS/$role.json" - <<<"$lean" > "$home/settings-$role.json" \
       || die "couldn't write the $role's settings in $home"
@@ -1398,6 +1400,8 @@ gate_steps() {
   project_install || exit 1
   echo "== check-features"
   check_features --against "origin/$default" --head HEAD --role builder || exit 1
+  echo "== product layer"
+  check_product "$(pr_id "$(git branch --show-current)")" || exit 1
   if [ -f lefthook.yml ]; then
     echo "== pre-commit hooks"; pnpm exec lefthook run pre-commit --all-files || exit 1
   elif has_script test; then
@@ -1424,6 +1428,23 @@ gate_detect() {
   while read -r p; do { echo "== $p"; timeout 120 "$tool" detect "http://127.0.0.1:$web$p" 2>&1 || true; } >> "$out"
   done < <(jq -r '.detect_paths[]?' .agent/project.json 2>/dev/null | grep . || echo /)
   echo "$out"
+}
+# check_product <id>: a feature PR changes the product layer's file for each
+# product feature its item names (.agent/product/features/<p>.yaml, agent-kit's
+# product-translate skill), if only its `verified` date: the builder checked
+# it. A fix/ PR or an item with no product list passes.
+check_product() {
+  local id="$1" base p missing=()
+  [[ "$id" =~ ^F-[0-9]+$ ]] || return 0
+  base="$(git merge-base "origin/$default" HEAD)" || return 1
+  while read -r p; do
+    [ -n "$p" ] || continue
+    if git diff --quiet "$base" HEAD -- ".agent/product/features/$p.yaml"; then missing+=("$p.yaml"); fi
+  done < <(jq -r --arg id "$id" '.[] | select(.id == $id) | .product[]?' "$features" 2>/dev/null)
+  [ ${#missing[@]} -eq 0 ] && return 0
+  echo "product layer: $id's product list names these, and this PR doesn't change them:${missing[*]/#/ .agent/product/features/}" >&2
+  echo "  Update each with the product-translate skill (PR update mode): the lines your change affects, and verified (today), even with no behaviour change." >&2
+  return 1
 }
 pr_draft() { ghr pr ready "$1" --repo "$ghname" --undo >/dev/null 2>&1 || true; } # pr_draft <n>: back to draft
 pr_id() { if [[ "$1" =~ ^feat/(F-[0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$1"; fi; } # pr_id <branch>: feature id, else the branch
