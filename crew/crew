@@ -799,6 +799,17 @@ dev_cmd() { # crew dev [wait|stop]
     *) die "usage: crew dev [wait|stop]" ;;
   esac
 }
+# dev_left: from a crewmate's report or verdict, a reminder if its app still
+# runs. A turn that ends with a background task still going (crew dev, most
+# often) shows the agent as working in hc, so crew tick never frees its slot
+# (watch_shells nudges it, a minute on).
+dev_left() {
+  local p
+  [ -n "${CREW_SLOT:-}" ] || return 0
+  read -ra p <<<"$(dev_ports)"
+  lsof -t -sTCP:LISTEN "${p[@]/#/-iTCP:}" >/dev/null 2>&1 || return 0
+  echo "note: your app still runs (ports ${p[*]}). TaskStop its background task (crew dev), and any other, before you end: while one runs, your slot shows as working and crew tick sends it nothing." >&2
+}
 
 # After how many failed reviews a feature is re-planned (and its re-planned
 # work gets as many of its own). It was 3, or 2 for a Risky feature; a third
@@ -1052,6 +1063,7 @@ report_cmd() { # report_cmd <line>...
   timings_note "$line"
   touch "$home/tick.now"
   echo "reported; crew tick routes it"
+  dev_left
 }
 # timings_note <line>: a report in the timings file, as if the lead read it
 # (crew times reads the reviews' kinds from them); not a turn of the lead's.
@@ -1591,6 +1603,7 @@ verdict_cmd() {
     echo "recorded; queued for the serial merge"
   fi
   touch "$home/tick.now"
+  dev_left
 }
 # decision_marks <word>...: "<word> <id>" for each DECISIONS.md line on main
 # that opens with one of the words and a feature id ("Re-plan F-053 — ...").
@@ -2080,6 +2093,7 @@ tick_pass() {
   all="$(terminals)"
   lead_free=""
   watch_errors "$all"
+  watch_shells "$all"
   jobs_watch
   fetch
   s="$(main_status)"
@@ -2269,6 +2283,41 @@ watch_errors() {
     esac
   done < <(jq -r --arg s "$slug-" '.[] | select(.name | startswith($s)) | [(.name | ltrimstr($s)), .status // "starting"]
     | select(.[0] | IN($ARGS.positional[])) | @tsv' --args "${roles[@]}" <<<"$1")
+}
+
+# --- agents whose turn ended with a background task still going -------------
+# hc shows such an agent as working ("1 shell still running"), so slot_free
+# never frees its slot and the crew stalls on it. hc reads the same while a
+# turn is still going, so the transcript decides: its last message is the
+# agent's end_turn reply. Not while the slot's crew gate or crew e2e runs: its
+# agent ends its turn on purpose then. Nudged a minute after it's first seen,
+# then every 15 minutes while it holds; shells-<role> in the crew folder is
+# when the next nudge is due.
+turn_ended() { # turn_ended <role>: its newest transcript ends with its end_turn reply
+  local f
+  # shellcheck disable=SC2012 # session files are named by UUID; ls -t finds the newest
+  f="$(ls -t "$(claude_project "$home/wt-$1")"/*.jsonl 2>/dev/null | head -n1 || true)"
+  [ -n "$f" ] || return 1
+  tail -n 60 "$f" | jq -se '[.[] | select(.type == "user" or .type == "assistant")] | last
+    | .type == "assistant" and .message.stop_reason == "end_turn"' >/dev/null 2>&1
+}
+watch_shells() { # watch_shells <terminals JSON>
+  local role msg f now
+  now="$(date +%s)"
+  for role in "${roles[@]}"; do
+    f="$home/shells-$role"
+    msg=""
+    if jq -e --arg n "$slug-$role" 'any(.[]; .name == $n and .status == "working")' <<<"$1" >/dev/null 2>&1; then
+      msg="$(hc get "$slug-$role" --json 2>/dev/null | jq -r '.status.msg // empty' 2>/dev/null || true)"
+    fi
+    if [[ ! "$msg" =~ shells?\ still\ running ]] || run_busy "$role" || ! turn_ended "$role"; then rm -f "$f"; continue; fi
+    [ -z "$(paused)" ] || continue
+    if [ ! -f "$f" ]; then echo $((now + 60)) > "$f"; continue; fi
+    [ "$now" -ge "$(cat "$f" 2>/dev/null || echo 0)" ] || continue
+    hc send "$slug-$role" "[from lead] Your turn ended with $msg, so crew tick sees you as working and can't send your next task. Finish your task's last step if you hadn't, then TaskStop every background task (the app too) and end your turn." </dev/null >/dev/null 2>&1 || true
+    echo $((now + 900)) > "$f"
+    log "nudged the $role: its turn ended with $msg"
+  done
 }
 
 serve() { # serve <port> [<https port>]
