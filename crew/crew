@@ -59,7 +59,7 @@ usage() {
                              with a PR: that head's gate result
   crew e2e [<args>]          the whole e2e suite (4 Playwright workers), one run on this machine at a time;
                              with no args, its result on this commit is recorded (a SUITE PASS needs it)
-  crew env                   rewrite this worktree's .env (agent-kit's scripts/env.ts)
+  crew env                   rewrite this checkout's .env (agent-kit's scripts/env.ts; an agent's: its slot's ports)
   crew dev [wait|stop]       an agent's app on its slot's ports, run as a Claude Code background
                              task so its session tracks it (wait: until it answers; stop: free the ports)
   crew tick <repo>           one pass of the crew's routing (its tick terminal runs it each minute)
@@ -713,13 +713,18 @@ hook() {
   done <<<"${cmd//[;&|]/$'\n'}"
 }
 
-# `crew env`, from an agent's worktree: its .env again, through agent-kit's
-# scripts/env.ts, which keeps its ports and database (a merged PR may have
-# added a variable to .env.example).
+# `crew env`, from an agent's checkout: its .env again, through agent-kit's
+# scripts/env.ts (a merged PR may have added a variable to .env.example). In
+# an agent's terminal, on its slot's ports and database, so a checkout of its
+# own (the final pass's fresh clone of main) gets them too: agents can't read
+# or copy a .env (settings.sh denies it). By hand, it keeps the ones it has.
 env_here() {
   local wt; wt="$(git rev-parse --show-toplevel)"
   [ -f "$wt/scripts/env.ts" ] || die "no scripts/env.ts in $wt"
-  node "$wt/scripts/env.ts" --force
+  if [ -z "${CREW_SLOT:-}" ]; then node "$wt/scripts/env.ts" --force; return; fi
+  load "${CREW_REPO:-.}"
+  env_at "$wt" "$(port_of "$CREW_SLOT" api)" "$(port_of "$CREW_SLOT" web)" "$(db_of "$CREW_SLOT")"
+  echo "$wt/.env: ports web $(port_of "$CREW_SLOT" web), api $(port_of "$CREW_SLOT" api)"
 }
 
 # --- crew dev: an agent's own dev servers, as a Claude Code background task ---
