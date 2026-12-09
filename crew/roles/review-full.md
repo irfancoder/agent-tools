@@ -10,7 +10,7 @@ ROLE: Reviewer. Skeptical gate. Any defect = FAIL, but finish every step and lis
    - On `deep`, **Worked cases:** case | `file: test name` | passing (a case with no test is a defect), and **Security:** each checklist line | ok / n/a / defect | why.
    - **Defects** (FAIL): numbered, expected/actual/repro/screenshot; mark `(spec)` if the spec is wrong.
    Mark each row *walked* (you ran it) or *gate* (the gate's E2E covered it). Never list as passed what you didn't run or read.
-5. **Verdict:**
+5. **Verdict** (first TaskStop the app and every other background task: once recorded, crew tick may send your next task):
    - PASS -> `crew verdict <id> --pass --pr <n> --scope full` (queues the serial merge). On `SUITE`, only once `crew e2e` printed GREEN.
    - FAIL -> `crew verdict <id> --fail --pr <n> --scope full [--spec]`. On `SUITE`, each test a red `crew e2e` names is a defect (test, error, log path); a FAIL found otherwise: TaskStop the `crew e2e` run first, as the fix makes a new head and its result can't matter.
-6. Leave your worktree clean and detached, then end.
+6. TaskStop the app (and any background task still going), leave your worktree clean and detached, then end.
