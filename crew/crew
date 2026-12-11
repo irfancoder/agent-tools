@@ -1743,6 +1743,45 @@ lead_wake() {
   : > "$home/lead-queue"
   jq -n --argjson at "$now" '{slice: "lead-runtime", $at}' > "$home/slots/lead.json"
 }
+# A stuck marker ($home/stuck/<id>) keeps a feature off the builders until the
+# lead acts on it. It holds the feature's stuck_key from when it was made; once
+# the key moves (a Blocked, Unblocked or Re-plan line for it on main, or an
+# answered question about it), the lead acted, and stuck_ids drops it. crew
+# send drops it too. A blocked feature gets none: the block already keeps it
+# off, and its builder's stuck report is often the block's own doing (the lead
+# closed its PR), so a marker would outlive the Unblocked line.
+# stuck_key <id> <marks>: <marks> is decision_marks Blocked Unblocked Re-plan.
+stuck_key() {
+  local f q=0
+  shopt -s nullglob
+  for f in "$home"/questions/*.md; do
+    [ "$(sed -n 's/.*for: *\([^ ]*\).*/\1/p' "$f" | head -n1)" = "$1" ] || continue
+    ! grep -q '^status: *answered' "$f" || q=$((q + 1))
+  done
+  shopt -u nullglob
+  echo "decisions=$(grep -c " $1\$" <<<"$2" || true) answered=$q"
+}
+stuck_mark() { # stuck_mark <id>: a marker, unless the feature's blocked
+  [[ "$1" =~ ^F-[0-9]+$ ]] || return 0
+  ! blocked_ids | grep -qx -- "$1" || return 0
+  mkdir -p "$home/stuck"
+  stuck_key "$1" "$(decision_marks Blocked Unblocked Re-plan)" > "$home/stuck/$1"
+}
+# stuck_ids: the features still stuck, one per line; a marker whose key moved
+# is dropped (one without a key, from crew 0.6.1 or older, too).
+stuck_ids() {
+  local f id marks
+  shopt -s nullglob
+  local -a fs=("$home"/stuck/*)
+  shopt -u nullglob
+  [ ${#fs[@]} -gt 0 ] || return 0
+  marks="$(decision_marks Blocked Unblocked Re-plan)"
+  for f in "${fs[@]}"; do
+    id="${f##*/}"
+    if [ "$(cat "$f")" = "$(stuck_key "$id" "$marks")" ]; then echo "$id"
+    else rm -f "$f"; log "stuck: $id's marker dropped: the lead acted on it" >&2; fi
+  done
+}
 # The reports in the inbox: most need nothing (a PR's state shows it was
 # ready; a question file shows the question); stuck and the final pass go to
 # the lead.
@@ -1754,7 +1793,7 @@ tick_inbox() {
     case "$line" in
       *" ready: "*|*" question: "*) continue ;;
       *"FINAL PASS OK"*) git -C "$repo" rev-parse "origin/$default" > "$home/final-pass" ;;
-      *" stuck: "*) id="$(task_id "$line")"; if [[ "$id" =~ ^F-[0-9]+$ ]]; then mkdir -p "$home/stuck"; touch "$home/stuck/$id"; fi ;;
+      *" stuck: "*) id="$(task_id "$line")"; stuck_mark "$id" ;;
     esac
     lead_event "report-${f##*/}" "REPORT $line"
   done
@@ -1831,7 +1870,7 @@ build_context() {
     blocked_ids | jq -Rn '[inputs]'
     decision_marks Re-plan | { grep -oE 'F-[0-9]+' || true; } | jq -Rn '[inputs] | group_by(.) | map({(.[0]): length}) | add // {}'
     questions_json
-    { ls "$home/stuck" 2>/dev/null || true; } | jq -Rn '[inputs]'
+    stuck_ids | jq -Rn '[inputs]'
     { for r in "${builders[@]}"; do slot_free "$r" || jq -r '.id // empty' "$home/slots/$r.json" 2>/dev/null || true; done; } | jq -Rn '[inputs | select(. != "")]'
   } | jq -n --argjson cap $((${#builders[@]} + 1)) --argjson every "$replan_every" --arg red "$(main_red)" \
     '[inputs] as [$feats, $prs, $jobs, $blocked, $replans, $questions, $stuck, $active]
@@ -1920,12 +1959,23 @@ first(
 ) // null
 JQ
 }
+# idle_note <context>: a free builder and nothing to build; if a stuck marker
+# is why, one log line says so (once, until the stuck set changes).
+idle_note() {
+  local ids note
+  ids="$(jq -r '[.feats[] | select(.passes | not) | .id] as $left | [.stuck[] | select(. as $id | $left | index($id))] | join(", ")' <<<"$1")"
+  note=""
+  [ -z "$ids" ] || note="idle: $ids skipped (stuck marker; a Re-plan, Unblocked line or answered question for it, or a crew send, clears it)"
+  [ "$note" != "$(cat "$home/idle-note" 2>/dev/null)" ] || return 0
+  printf '%s' "$note" > "$home/idle-note"
+  [ -z "$note" ] || log "$note"
+}
 tick_builds() { # tick_builds <context>
   local r ctx="$1" next id slice task file
   for r in "${builders[@]}"; do
     slot_free "$r" || continue
     next="$(jq -c "$(next_build_jq)" <<<"$ctx")" || { log "build routing failed"; return 0; }
-    [ "$next" != null ] && [ -n "$next" ] || return 0
+    if [ "$next" = null ] || [ -z "$next" ]; then idle_note "$ctx"; return 0; fi
     read -r id slice < <(jq -r '"\(.id) \(.slice)"' <<<"$next")
     task="$(jq -r .task <<<"$next")" file="$(jq -r '.file // empty' <<<"$next")"
     send_task "$r" "$slice" "$task" >/dev/null || continue
