@@ -107,7 +107,22 @@ Once the crew is DONE (or BLOCKED), the tick stops. For more work, run `crew reo
 
 ## Models and timings
 
-**Models.** Leads and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a fast review and Opus for a deep one (auth, money, migrations, large changes) and the final pass. A script picks the tier: `team pre-review` in team, and crew's gate in crew. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`.
+**Models.** Leads and ux run Opus, and builders run Sonnet. Reviewers run Sonnet for a fast review and Opus for a deep one (auth, money, migrations, large changes) and the final pass. A script picks the tier: `team pre-review` in team, and crew's gate in crew. To change any of that for one machine, add lines like `builder opus` or `reviewer-fast opus` to `~/.config/agent-tools/models`. To change it for one start, pass `--model builder=opus`. `crew models` (or `team models`, `reka models`) shows each role's model, and `crew models set builder=opus` or `crew models reset` changes the file for you. All three tools share it.
+
+**Providers.** A role can run on a model that Anthropic doesn't serve: a local model server, or an LLM gateway. Any endpoint that speaks Anthropic's Messages API (`/v1/messages`) works. An endpoint that only speaks OpenAI's API needs a translating proxy in front of it. Add the endpoint once per machine, then use its name as a role's model:
+
+```sh
+crew providers add local --url http://localhost:8080 --model my-model-id --context 32768 --parallel 1
+crew providers check local        # a one-token call, as Claude Code would make it
+crew models set builder=local reviewer-fast=local
+```
+
+The agent is still Claude Code, with the same prompts, hooks and settings. It is only pointed at the endpoint for that one process. Every call goes there, including background calls and subagents, and an `ANTHROPIC_API_KEY` in your environment is never sent to it. The providers are kept in `~/.config/agent-tools/providers`, beside `models`. Keys aren't stored there: for an endpoint that needs one, pass `--token-env MY_KEY` and keep the key in that variable.
+
+- `--context` tells Claude Code how big the model's window is, so it compacts in time.
+- `--parallel` is how many requests the endpoint serves at once.
+
+A start checks every provider it uses before any agent starts, and stops if one doesn't answer. It warns when the lead runs on a provider, when a context is small (Claude Code's own prompt and tools take about 26K tokens), and when more agents use a provider than its `--parallel`. `crew usage` counts a provider's tokens but doesn't price them.
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 

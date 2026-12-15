@@ -23,6 +23,8 @@ usage() {
   reka shots <id> <png>...              publish screenshots for a design's pull request (ux runs it)
   reka impeccable                       the impeccable skill's installed and tested versions
   reka impeccable use <ver|tested|latest>  install that impeccable version for Claude Code
+  reka models [set ux=<model> | reset]  this machine's model for ux
+  reka providers [add|rm|check]         models served by others than Anthropic (see Models)
   reka version                          the installed version (also -v, --version)
   reka help                             this help
 
@@ -38,8 +40,11 @@ usage() {
   It never touches the app's code or runs the app; your checkout is left alone.
 
 # Models
-  per machine in ~/.config/agent-tools/models ("ux sonnet"), or for one start
-  with --model. Here now:
+  per machine with reka models set (~/.config/agent-tools/models), or for one
+  start with --model. A provider's name as the model runs ux's Claude Code on
+  the provider: any endpoint that speaks Anthropic's Messages API, added with
+  reka providers add <name> --url <base url> --model <its model id>
+  [--token-env <VAR>] [--context <tokens>] [--parallel <n>]. Here now:
 USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The agent")"
   ui_roles
@@ -86,6 +91,7 @@ start_reka() {
   done
   models_resolve "" # no saved models: each start is fresh
   require_app
+  models_preflight ux
   [ -x "$impeccable_dir/scripts/impeccable" ] \
     || die "reka needs the impeccable skill in ~/.claude/skills/impeccable: reka impeccable use tested"
   local installed; installed="$(impeccable_installed)"
@@ -111,7 +117,7 @@ start_reka() {
   [ -n "$space" ] || space="$(hc_id sp "reka:$repo")"
   timings="$(timings_file "$main")"
   hc_spawn "${t}ux" "$home" "$space" "$repo:reka-ux" --no-parent --label "reka=$slug" --label "role=ux" -- \
-    env "AGENT_TOOLS_ROLE=ux" "AGENT_TOOLS_TIMINGS=$timings" claude --permission-mode auto --model "${models[ux]}" \
+    env "AGENT_TOOLS_ROLE=ux" "AGENT_TOOLS_TIMINGS=$timings" reka claude --permission-mode auto --model "${models[ux]}" \
       --settings "$(agent_settings)" --append-system-prompt-file "$REKA_ROLES/ux.md" >/dev/null
   ui_ready ux "${t}ux" "${models[ux]}" || die "ux didn't start; see the reka-ux tab in the app"
 
@@ -171,6 +177,9 @@ case "$cmd" in
   impeccable) impeccable_cmd "$@" ;;
   shots) reka_shots "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
+  models) models_cmd "$@" ;;
+  providers) providers_cmd "$@" ;;
+  claude) claude_exec "$@" ;;
   version|-v|--version) echo "reka $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try reka help)" ;;

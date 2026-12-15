@@ -407,6 +407,232 @@ models_from() {
     models_set "$r=$m"
   done < "$f"
 }
+models_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/models"; }
+
+# --- providers: models served elsewhere than Anthropic ----------------------
+# A provider is any endpoint that speaks Anthropic's Messages API (a local
+# model server, a gateway): ~/.config/agent-tools/providers, one per line,
+#   <name> <base url> <model id> [token-env=<VAR>] [context=<tokens>] [parallel=<n>]
+# A role whose model (in the models file, or --model) is a provider's name
+# runs Claude Code on that provider; any other model runs on Anthropic. The
+# agents start through `<tool> claude`, which reads its --model and, for a
+# provider, points that one process at it, so a restart on another model (a
+# review's tier) moves it to that model's provider too. No secret is kept
+# here: token-env names the variable that holds the endpoint's key.
+providers_file() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/providers"; }
+# provider_get <name>: sets p_url p_model p_token_env p_context p_parallel;
+# fails if there's no such provider.
+provider_get() {
+  local f n u m kv rest; f="$(providers_file)"
+  [ -f "$f" ] && [ -n "${1:-}" ] || return 1
+  while read -r n u m rest; do
+    [ "$n" = "$1" ] || continue
+    p_url="${u%/}" p_model="$m" p_token_env="" p_context="" p_parallel=""
+    for kv in $rest; do
+      case "$kv" in
+        token-env=*) p_token_env="${kv#*=}" ;;
+        context=*) p_context="${kv#*=}" ;;
+        parallel=*) p_parallel="${kv#*=}" ;;
+      esac
+    done
+    return 0
+  done < "$f"
+  return 1
+}
+is_provider() { provider_get "$1"; } # is_provider <model>
+# A model Anthropic serves: an alias, or a claude- id, with Claude Code's [1m].
+anthropic_model() { [[ "$1" =~ ^(opus|sonnet|haiku|fable|opusplan|default|best|claude-[a-z0-9.-]+)(\[1m\])?$ ]]; }
+# provider_line <name>: its line in the file, as it stands.
+provider_line() { awk -v n="$1" '$1 == n' "$(providers_file)" 2>/dev/null || true; }
+
+# `<tool> claude [claude args]`: what each agent runs instead of claude.
+claude_exec() {
+  local -a args=()
+  local model="" a take="" i
+  for a in "$@"; do
+    if [ -n "$take" ]; then model="$a" take=""; args+=("$a"); continue; fi
+    case "$a" in
+      --model) take=1; args+=("$a") ;;
+      --model=*) model="${a#--model=}"; args+=(--model "$model") ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  if [ -n "$model" ] && provider_get "$model"; then
+    for i in "${!args[@]}"; do
+      if [ "${args[i]}" = --model ]; then args[i + 1]="$p_model"; fi
+    done
+    # This process only: the endpoint, its key (a placeholder for one that
+    # takes none), and that one model for every call, so nothing (background
+    # calls, subagents, the opus/sonnet/haiku aliases) goes to Anthropic.
+    # An Anthropic key in the environment never goes to the provider.
+    unset ANTHROPIC_API_KEY
+    export ANTHROPIC_BASE_URL="$p_url"
+    if [ -n "$p_token_env" ]; then
+      [ -n "${!p_token_env:-}" ] || die "provider $model takes its key from \$$p_token_env, which isn't set"
+      export ANTHROPIC_AUTH_TOKEN="${!p_token_env}"
+    else
+      export ANTHROPIC_AUTH_TOKEN=none
+    fi
+    export ANTHROPIC_MODEL="$p_model" ANTHROPIC_DEFAULT_OPUS_MODEL="$p_model" ANTHROPIC_DEFAULT_SONNET_MODEL="$p_model" \
+      ANTHROPIC_DEFAULT_HAIKU_MODEL="$p_model" CLAUDE_CODE_SUBAGENT_MODEL="$p_model" CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 \
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    # Claude Code can't know an unknown model's window; told, it compacts in time.
+    if [ -n "$p_context" ]; then export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$p_context"; fi
+  fi
+  exec claude "${args[@]}"
+}
+
+# provider_check <name>: a one-token Messages call, as Claude Code would make
+# it. Prints why it failed, if it did.
+provider_check() {
+  provider_get "$1" || { echo "no provider $1 in $(providers_file)"; return 1; }
+  local code body excerpt key=none
+  if [ -n "$p_token_env" ]; then
+    key="${!p_token_env:-}"; [ -n "$key" ] || { echo "\$$p_token_env, its key, isn't set"; return 1; }
+  fi
+  body="$(mktemp)"
+  code="$(curl -sS -m 60 -o "$body" -w '%{http_code}' -X POST "$p_url/v1/messages" \
+    -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H "authorization: Bearer $key" \
+    -d "$(jq -cn --arg m "$p_model" '{model: $m, max_tokens: 1, messages: [{role: "user", content: "hi"}]}')" 2>/dev/null)" || code=000
+  excerpt="$(head -c 200 "$body" | tr '\n' ' ')"; rm -f "$body"
+  case "$code" in
+    200) return 0 ;;
+    000) echo "$p_url didn't answer (unreachable, or no reply in 60s)" ;;
+    401|403) echo "$p_url refused the key ($code)${p_token_env:+; check \$$p_token_env}" ;;
+    404) echo "$p_url/v1/messages answered 404: the base url is wrong, or it doesn't speak Anthropic's Messages API" ;;
+    *) echo "$p_url/v1/messages answered $code: $excerpt" ;;
+  esac
+  return 1
+}
+
+# models_preflight <role>...: before agents start, one role per agent (a
+# crew's slots: lead builder builder reviewer). Every provider they use must
+# answer. Warnings: the lead on a provider, a small context, and more agents
+# on a provider than it serves at once.
+models_preflight() {
+  local r m seen why; local -A count=()
+  for r in "$@"; do
+    seen=" "
+    for m in "${models[$r]}" $([ "$r" != reviewer ] || echo "${models[reviewer-fast]}"); do
+      if is_provider "$m" && [[ "$seen" != *" $m "* ]]; then
+        seen+="$m " count[$m]=$((${count[$m]:-0} + 1))
+      fi
+    done
+  done
+  if is_provider "${models[$lead_role]}"; then
+    ui_warn "the $lead_role runs on ${models[$lead_role]}, not on Anthropic: it makes the calls the others follow"
+  fi
+  for m in "${!count[@]}"; do
+    why="$(provider_check "$m")" || die "provider $m: $why (see $ui_name providers check $m)"
+    provider_get "$m"
+    if [ -n "$p_context" ] && [ "$p_context" -lt 64000 ]; then
+      ui_warn "provider $m has a ${p_context}-token context; Claude Code's own prompt and tools take about 26K of it, before the role's"
+    fi
+    if [ -n "$p_parallel" ] && [ "${count[$m]}" -gt "$p_parallel" ]; then
+      ui_warn "${count[$m]} agents use provider $m, which serves $p_parallel at a time: they'll wait on each other"
+    fi
+  done
+}
+
+# rewrite_config <file> <awk args...>: a config file, rewritten in place.
+rewrite_config() {
+  local f="$1" tmp; shift
+  mkdir -p "$(dirname "$f")"; [ -f "$f" ] || : > "$f"
+  tmp="$(mktemp "$f.XXXXXX")"
+  awk "$@" "$f" > "$tmp" && mv "$tmp" "$f"
+}
+# The line keyed k (its first word) set to line, or dropped.
+# shellcheck disable=SC2016 # awk programs
+set_line='$1 == k { if (!done) print line; done = 1; next } { print } END { if (!done) print line }' drop_line='$1 != k'
+
+# `<tool> models [set <role>=<model>... | reset [<role>...]]`: this machine's models.
+models_cmd() {
+  local f kv r m; local -a rs=(); f="$(models_file)"
+  case "${1:-show}" in
+    show) ;;
+    set)
+      shift; [ $# -gt 0 ] || die "usage: $ui_name models set <role>=<model>..."
+      for kv in "$@"; do
+        models_set "$kv"; r="${kv%%=*}" m="${kv#*=}"
+        [[ "$m" =~ ^[^[:space:]]+$ ]] || die "a model has no spaces (got: $m)"
+        is_provider "$m" || anthropic_model "$m" \
+          || ui_warn "$m is neither a provider ($ui_name providers) nor an Anthropic model; the $r would ask Anthropic for it"
+        rewrite_config "$f" -v k="$r" -v line="$r $m" "$set_line"
+      done ;;
+    reset)
+      shift; rs=("$@"); [ ${#rs[@]} -gt 0 ] || read -ra rs <<<"$model_keys"
+      for r in "${rs[@]}"; do
+        [ -n "${models[$r]+x}" ] || die "no role $r here; the roles: $model_keys"
+        if [ -f "$f" ]; then rewrite_config "$f" -v k="$r" "$drop_line"; fi
+      done ;;
+    *) die "usage: $ui_name models [set <role>=<model>... | reset [<role>...]]" ;;
+  esac
+  models_resolve ""
+  for r in $model_keys; do
+    m="${models[$r]}"
+    if provider_get "$m"; then printf '  %s %s %s\n' "$(ui_role "$r" 17)" "$m" "$(ui_dim "→ $p_model at $p_url")"
+    else printf '  %s %s %s\n' "$(ui_role "$r" 17)" "$m" "$(ui_dim "→ Anthropic")"; fi
+  done
+  ui_hint "$f"
+}
+
+# `<tool> providers [list | add ... | rm <name> | check [<name>...]]`: this machine's providers.
+providers_cmd() {
+  local f n u m rest; f="$(providers_file)"
+  case "${1:-list}" in
+    list)
+      if [ -z "$(awk 'NF && $1 !~ /^#/' "$f" 2>/dev/null)" ]; then
+        echo "No providers: every role runs on Anthropic."
+        ui_hint "$ui_name providers add <name> --url <base url> --model <model id> adds one."
+        return 0
+      fi
+      while read -r n u m rest; do
+        case "$n" in ""|"#"*) continue ;; esac
+        printf '  %s %s %s\n' "$(ui_bold "$n")" "$m" "$(ui_dim "at $u${rest:+  $rest}")"
+      done < "$f"
+      ui_hint "$f" ;;
+    add)
+      shift
+      local name="${1:-}" url="" model="" extra="" was; [ $# -eq 0 ] || shift
+      [[ "$name" =~ ^[a-z0-9][a-z0-9_.-]*$ ]] \
+        || die "usage: $ui_name providers add <name> --url <base url> --model <model id> [--token-env <VAR>] [--context <tokens>] [--parallel <n>] (the name in lower case)"
+      ! anthropic_model "$name" || die "$name is an Anthropic model's name; call the provider something else"
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --url) url="${2:-}"; shift; shift || true ;;
+          --model) model="${2:-}"; shift; shift || true ;;
+          --token-env) [[ "${2:-}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "--token-env needs a variable's name"; extra+=" token-env=$2"; shift 2 ;;
+          --context|--parallel) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die "$1 needs a number"; extra+=" ${1#--}=$2"; shift 2 ;;
+          *) die "unknown argument: $1" ;;
+        esac
+      done
+      url="${url%/}"; url="${url%/v1}"
+      [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || die "--url needs the base url, http(s)://host[:port] (Claude Code adds /v1/messages)"
+      [[ "$model" =~ ^[^[:space:]]+$ ]] || die "--model needs the model id the provider serves"
+      was="$(provider_line "$name")"
+      rewrite_config "$f" -v k="$name" -v line="$name $url $model$extra" "$set_line"
+      if [ -n "$was" ]; then ui_ok "provider $name updated"; else ui_ok "provider $name added"; fi
+      ui_hint "$ui_name providers check $name tries it; $ui_name models set builder=$name puts a role on it." ;;
+    rm)
+      local name="${2:?usage: $ui_name providers rm <name>}" users
+      [ -n "$(provider_line "$name")" ] || die "no provider $name"
+      users="$(awk -v n="$name" '$2 == n { print $1 }' "$(models_file)" 2>/dev/null | paste -sd, - | sed 's/,/, /g')"
+      [ -z "$users" ] || die "$users still run on $name: $ui_name models set or reset them first"
+      rewrite_config "$f" -v k="$name" "$drop_line"
+      ui_ok "provider $name removed" ;;
+    check)
+      shift
+      local -a names=("$@"); local why rc=0
+      [ ${#names[@]} -gt 0 ] || mapfile -t names < <(awk 'NF && $1 !~ /^#/ { print $1 }' "$f" 2>/dev/null)
+      [ ${#names[@]} -gt 0 ] || die "no providers to check"
+      for n in "${names[@]}"; do
+        if why="$(provider_check "$n")" && provider_get "$n"; then ui_ok "$n answers ($p_model at $p_url)"
+        else ui_fail "$n: $why"; rc=1; fi
+      done
+      return "$rc" ;;
+    *) die "usage: $ui_name providers [list | add <name> --url <u> --model <id> [...] | rm <name> | check [<name>...]]" ;;
+  esac
+}
 
 # --- timings: how long each role takes ------------------------------------
 # Each agent's UserPromptSubmit and Stop hooks append a line to

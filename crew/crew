@@ -42,6 +42,10 @@ usage() {
   crew metrics [<repo>]      gate/e2e/merge/review/routing diagnostics (--json for raw JSON); saved at DONE
   crew version               the installed version (also -v, --version)
   crew help                  this help (also -h, --help)
+  crew models [set <role>=<model>... | reset [<role>...]]
+                             this machine's model for each role
+  crew providers [add|rm|check]
+                             models served by others than Anthropic (see Models)
   crew pause [<ISO UTC>]     pause every crew: agents stop at their next step (no time: until unpause)
   crew unpause               lift a pause; the ticks carry on
 
@@ -67,6 +71,7 @@ usage() {
   crew check-features        [--against <ref>] [--role <role>] [--worktree]: who may change what
   crew hook                  Claude Code PreToolUse hook: the checks before `git commit` and `git push`
   crew time                  Claude Code UserPromptSubmit and Stop hook: one line to the role's timings
+  crew claude [args]         Claude Code on the --model's provider, if it names one (each agent runs it)
 
 # crew adopt options
   --title <title> --brief-file <path|->   go to agent-kit adopt
@@ -79,8 +84,12 @@ usage() {
   --title --variant --db --ui --reason --owner -y   go to agent-kit; anything else after --
 
 # Models
-  per machine in ~/.config/agent-tools/models ("builder opus" lines), or for one
-  start with --model; a resume keeps the crew's. Here now:
+  per machine with crew models set (~/.config/agent-tools/models), or for one
+  start with --model; a resume keeps the crew's. A provider's name as the model
+  runs that role's Claude Code on the provider: any endpoint that speaks
+  Anthropic's Messages API, added with crew providers add <name> --url <base url>
+  --model <its model id> [--token-env <VAR>] [--context <tokens>] [--parallel <n>].
+  Here now:
 USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The crew")"
   ui_roles
@@ -369,7 +378,7 @@ write_launchers() {
       # The model and prompt come after it, on the command line (`--model <m>
       # --append-system-prompt-file <f>`), so hc_fresh can start it again on
       # another (a review's tier, a task's slice).
-      printf 'cd %q && exec claude --permission-mode %q --settings %q --add-dir %q "$@"\n' \
+      printf 'cd %q && exec crew claude --permission-mode %q --settings %q --add-dir %q "$@"\n' \
         "$home/wt-$r" "$mode" "$home/settings-$(role_of "$r").json" "$home"
     )
   done
@@ -423,6 +432,8 @@ open_crew() { # open_crew start|resume|reopen
   # the crew started with; --model wins. Kept in the crew folder.
   models_resolve "$([ "$how" = start ] || echo "$home/models")"
   models_save "$home/models"
+  local -a agents=(); for r in "${roles[@]}"; do agents+=("$(role_of "$r")"); done
+  models_preflight "${agents[@]}"
   write_launchers
   # The crew's space has two tabs: tick | lead, and the builders and reviewers.
   # The tick goes first: the app names a new space after its first terminal's
@@ -2759,6 +2770,9 @@ case "$cmd" in
   check-features) check_features "$@" ;;
   hook) hook ;;
   time) time_hook ;;
+  models) models_cmd "$@" ;;
+  providers) providers_cmd "$@" ;;
+  claude) claude_exec "$@" ;;
   times) load "${1:-.}"; timings_report "$repo" ;;
   usage) # [<repo>] and the window's options, in any order
     w=(); while [ $# -gt 0 ]; do case "$1" in -*) w+=("$1" "${2:-}"); shift; shift || true ;; *) target="$1"; shift ;; esac; done
