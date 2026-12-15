@@ -11,6 +11,7 @@
 # (Nix runs this with set -euo pipefail, puts lib.sh in front of it and sets
 # CREW_ROLES and CREW_SETTINGS.)
 ui_name=crew ui_accent="214 208 202 196"
+auto_roles=lead # the others run dontAsk (see write_launchers)
 usage() {
   ui_help "a self-driving agent team for repos in agent-kit's layout" <<'USAGE'
 # Get going

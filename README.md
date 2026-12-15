@@ -122,7 +122,9 @@ The agent is still Claude Code, with the same prompts, hooks and settings. It is
 - `--context` tells Claude Code how big the model's window is, so it compacts in time.
 - `--parallel` is how many requests the endpoint serves at once.
 
-A start checks every provider it uses before any agent starts, and stops if one doesn't answer. It warns when the lead runs on a provider, when a context is small (Claude Code's own prompt and tools take about 26K tokens), and when more agents use a provider than its `--parallel`. `crew usage` counts a provider's tokens but doesn't price them.
+Auto mode's safety check runs on Anthropic's side, and a provider can't pass it through. So a role that normally runs in auto mode runs in `acceptEdits` mode while it's on a provider: the team's roles, the crew lead and reka's ux. It can still ask you questions. A command its settings don't allow waits for your answer in its terminal. Answer **Yes**: the highlighted default, "switch to auto mode", leaves the agent stuck, because auto mode can't run on a provider. The same role is back in auto mode whenever it runs on an Anthropic model. crew's builders and reviewers always run in `dontAsk` mode with an allow-list, so a provider changes nothing for them. That makes them the best fit for a local model.
+
+A start checks every provider it uses before any agent starts, and stops if one doesn't answer. It warns when the lead runs on a provider, when a role moves from auto mode to `acceptEdits`, when a context is small. Claude Code compacts at about half the window and a role starts at 13K tokens or more, so a 32K model compacts about every turn. 64K or more works better., and when more agents use a provider than its `--parallel`. `crew usage` counts a provider's tokens but doesn't price them.
 
 **Timings.** Every agent logs when each turn starts and ends, on your machine only (`~/.local/state/agent-tools/<repo>/timings.jsonl`). `team times`, `crew times <repo>` and `reka times` show:
 

@@ -12,7 +12,7 @@
 # REKA_ROLES, REKA_FORMAT and REKA_IMPECCABLE.)
 ui_name=reka ui_accent="213 207 201 165"
 # shellcheck disable=SC2034 # lib.sh reads model_keys
-model_roles="ux" model_keys="ux" lead_role=ux
+model_roles="ux" model_keys="ux" lead_role=ux auto_roles=ux
 models=([ux]=opus) # Opus: the design is the whole product here.
 
 usage() {

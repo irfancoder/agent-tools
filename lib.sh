@@ -369,6 +369,7 @@ ui_ready() { hc_ready "$2" & ui_wait "$(ui_role "$1" 12) $(ui_dim "$3")" $!; } #
 # A tool with other roles (reka) sets model_roles (their order on screen),
 # models and lead_role (the one you talk to) after this.
 model_roles="lead builder reviewer" lead_role=lead
+auto_roles="$model_roles" # the roles run in auto mode (crew's builders and reviewers run dontAsk)
 model_keys="$model_roles reviewer-fast" # what a models file can set: the roles, and the reviewer's fast tier
 declare -A models=([lead]=opus [builder]=sonnet [reviewer]=opus [reviewer-fast]=sonnet)
 models_set() { # models_set <role>=<model>...
@@ -458,8 +459,16 @@ claude_exec() {
     esac
   done
   if [ -n "$model" ] && provider_get "$model"; then
+    # Auto mode's safety check runs on Anthropic's side, which a provider
+    # can't reach: a role that runs in auto mode runs in acceptEdits there
+    # (AskUserQuestion still works; a command its settings don't allow waits
+    # for your answer). On an Anthropic model it's auto again.
     for i in "${!args[@]}"; do
-      if [ "${args[i]}" = --model ]; then args[i + 1]="$p_model"; fi
+      case "${args[i]}" in
+        --model) args[i + 1]="$p_model" ;;
+        --permission-mode) if [ "${args[i + 1]:-}" = auto ]; then args[i + 1]=acceptEdits; fi ;;
+        --permission-mode=auto) args[i]=--permission-mode=acceptEdits ;;
+      esac
     done
     # This process only: the endpoint, its key (a placeholder for one that
     # takes none), and that one model for every call, so nothing (background
@@ -476,8 +485,13 @@ claude_exec() {
     export ANTHROPIC_MODEL="$p_model" ANTHROPIC_DEFAULT_OPUS_MODEL="$p_model" ANTHROPIC_DEFAULT_SONNET_MODEL="$p_model" \
       ANTHROPIC_DEFAULT_HAIKU_MODEL="$p_model" CLAUDE_CODE_SUBAGENT_MODEL="$p_model" CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 \
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-    # Claude Code can't know an unknown model's window; told, it compacts in time.
-    if [ -n "$p_context" ]; then export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$p_context"; fi
+    # Claude Code can't know an unknown model's window; told, it compacts in
+    # time. It also keeps room for a whole reply in that window, 32K tokens
+    # for a model it doesn't know: a quarter of the window, at most that.
+    if [ -n "$p_context" ]; then
+      export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$p_context" \
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-$((p_context / 4 < 32000 ? p_context / 4 : 32000))}"
+    fi
   fi
   exec claude "${args[@]}"
 }
@@ -507,26 +521,32 @@ provider_check() {
 
 # models_preflight <role>...: before agents start, one role per agent (a
 # crew's slots: lead builder builder reviewer). Every provider they use must
-# answer. Warnings: the lead on a provider, a small context, and more agents
-# on a provider than it serves at once.
+# answer. Warnings: the lead on a provider, a role that runs in auto mode
+# on one (acceptEdits there), a small context, and more agents on a provider
+# than it serves at once.
 models_preflight() {
-  local r m seen why; local -A count=()
+  local r m seen why asking=""; local -A count=()
   for r in "$@"; do
     seen=" "
     for m in "${models[$r]}" $([ "$r" != reviewer ] || echo "${models[reviewer-fast]}"); do
       if is_provider "$m" && [[ "$seen" != *" $m "* ]]; then
         seen+="$m " count[$m]=$((${count[$m]:-0} + 1))
+        if [[ " $auto_roles " == *" $r "* && " $asking " != *" $r "* ]]; then asking+=" $r"; fi
       fi
     done
   done
   if is_provider "${models[$lead_role]}"; then
     ui_warn "the $lead_role runs on ${models[$lead_role]}, not on Anthropic: it makes the calls the others follow"
   fi
+  if [ -n "$asking" ]; then
+    asking="${asking# }"
+    ui_warn "auto mode's safety check needs Anthropic, so on a provider these run in acceptEdits: ${asking// /, }. A command their settings don't allow waits for your answer in their terminal: answer Yes, never \"switch to auto mode\", which stalls them"
+  fi
   for m in "${!count[@]}"; do
     why="$(provider_check "$m")" || die "provider $m: $why (see $ui_name providers check $m)"
     provider_get "$m"
     if [ -n "$p_context" ] && [ "$p_context" -lt 64000 ]; then
-      ui_warn "provider $m has a ${p_context}-token context; Claude Code's own prompt and tools take about 26K of it, before the role's"
+      ui_warn "provider $m has a ${p_context}-token context: Claude Code compacts at about half of it, and a role starts at 13K or more, so expect a compaction every turn or so (64K or more works better)"
     fi
     if [ -n "$p_parallel" ] && [ "${count[$m]}" -gt "$p_parallel" ]; then
       ui_warn "${count[$m]} agents use provider $m, which serves $p_parallel at a time: they'll wait on each other"
