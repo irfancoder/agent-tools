@@ -2135,6 +2135,9 @@ reopen_cmd() {
     return
   fi
   models_resolve "$home/models"; models_save "$home/models"
+  local -a agents=(); local r; for r in "${roles[@]}"; do agents+=("$(role_of "$r")"); done
+  models_preflight "${agents[@]}"
+  write_launchers # this version's, for every restart from here (a crew from before keeps its old ones until now)
   crew_layout="$(layout)"
   hc_fresh "$lead" "$(model_for lead)" "$(prompt_for lead lead-reopen no)" || die "couldn't restart the lead on the reopen prompt"
   arrange

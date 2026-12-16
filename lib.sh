@@ -493,6 +493,9 @@ claude_exec() {
         CLAUDE_CODE_MAX_OUTPUT_TOKENS="${CLAUDE_CODE_MAX_OUTPUT_TOKENS:-$((p_context / 4 < 32000 ? p_context / 4 : 32000))}"
     fi
   fi
+  # The agent gets the PATH this tool was run with, not the tools it puts
+  # first for itself (Nix's node, GNU sed): the project's own toolchain wins.
+  export PATH="${AGENT_TOOLS_CALLER_PATH:-$PATH}"; unset AGENT_TOOLS_CALLER_PATH
   exec claude "${args[@]}"
 }
 
@@ -505,8 +508,9 @@ provider_check() {
     key="${!p_token_env:-}"; [ -n "$key" ] || { echo "\$$p_token_env, its key, isn't set"; return 1; }
   fi
   body="$(mktemp)"
-  code="$(curl -sS -m 60 -o "$body" -w '%{http_code}' -X POST "$p_url/v1/messages" \
-    -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H "authorization: Bearer $key" \
+  # The key goes in on stdin (curl -K -), so `ps` never shows it.
+  code="$(printf 'header = "authorization: Bearer %s"\n' "$key" | curl -sS -K - -m 60 -o "$body" -w '%{http_code}' \
+    -X POST "$p_url/v1/messages" -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
     -d "$(jq -cn --arg m "$p_model" '{model: $m, max_tokens: 1, messages: [{role: "user", content: "hi"}]}')" 2>/dev/null)" || code=000
   excerpt="$(head -c 200 "$body" | tr '\n' ' ')"; rm -f "$body"
   case "$code" in
@@ -521,7 +525,7 @@ provider_check() {
 
 # models_preflight <role>...: before agents start, one role per agent (a
 # crew's slots: lead builder builder reviewer). Every provider they use must
-# answer. Warnings: the lead on a provider, a role that runs in auto mode
+# answer, and every other model must be Anthropic's. Warnings: the lead on a provider, a role that runs in auto mode
 # on one (acceptEdits there), a small context, and more agents on a provider
 # than it serves at once.
 models_preflight() {
@@ -529,6 +533,8 @@ models_preflight() {
   for r in "$@"; do
     seen=" "
     for m in "${models[$r]}" $([ "$r" != reviewer ] || echo "${models[reviewer-fast]}"); do
+      is_provider "$m" || anthropic_model "$m" \
+        || die "the $r's model $m is neither a provider ($ui_name providers) nor an Anthropic model: was its provider removed?"
       if is_provider "$m" && [[ "$seen" != *" $m "* ]]; then
         seen+="$m " count[$m]=$((${count[$m]:-0} + 1))
         if [[ " $auto_roles " == *" $r "* && " $asking " != *" $r "* ]]; then asking+=" $r"; fi
@@ -631,7 +637,13 @@ providers_cmd() {
       [[ "$model" =~ ^[^[:space:]]+$ ]] || die "--model needs the model id the provider serves"
       was="$(provider_line "$name")"
       rewrite_config "$f" -v k="$name" -v line="$name $url $model$extra" "$set_line"
-      if [ -n "$was" ]; then ui_ok "provider $name updated"; else ui_ok "provider $name added"; fi
+      if [ -n "$was" ]; then
+        ui_ok "provider $name updated"
+        local opt opts dropped=""
+        read -r _ _ _ opts <<<"$was"
+        for opt in $opts; do [[ " $extra " == *" ${opt%%=*}="* ]] || dropped+=" $opt"; done
+        [ -z "$dropped" ] || ui_warn "dropped from $name, as this add left them out:$dropped (add them again to keep them)"
+      else ui_ok "provider $name added"; fi
       ui_hint "$ui_name providers check $name tries it; $ui_name models set builder=$name puts a role on it." ;;
     rm)
       local name="${2:?usage: $ui_name providers rm <name>}" users
