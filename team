@@ -23,6 +23,9 @@ usage() {
   team times                            how long each role took, from this repo's timings
   team usage [--since <time>] [--until <time>]
                                         tokens and API-equivalent cost by role, from the agents' transcripts
+  team models [set <role>=<model>... | reset [<role>...]]
+                                        this machine's model for each role
+  team providers [add|rm|check]         models served by others than Anthropic (see Models)
   team version                          the installed version (also -v, --version)
   team help                             this help (also -h, --help)
 
@@ -50,8 +53,11 @@ usage() {
              opened as its own space in the app; your checkout is left alone
 
 # Models
-  per machine in ~/.config/agent-tools/models ("builder opus" lines), or for one
-  start with --model. Here now:
+  per machine with team models set (~/.config/agent-tools/models), or for one
+  start with --model. A provider's name as the model runs that role's Claude
+  Code on the provider: any endpoint that speaks Anthropic's Messages API,
+  added with team providers add <name> --url <base url> --model <its model id>
+  [--token-env <VAR>] [--context <tokens>] [--parallel <n>]. Here now:
 USAGE
   models_resolve ""; printf '  %s\n\n%s\n' "$(models_line)" "$(ui_accent_c "The team")"
   ui_roles
@@ -85,6 +91,7 @@ start_team() {
   case "$mode" in branch|worktree) ;; *) die "--mode must be branch or worktree" ;; esac
   models_resolve "" # no saved models: a team starts fresh
   require_app
+  models_preflight lead builder reviewer
 
   local repo main default home role prefix
   repo="$(this_repo)" main="$(main_checkout "$repo")"
@@ -137,7 +144,7 @@ start_team() {
     local -A first=([lead]=lead [builder]=build-new [reviewer]=review-full)
     addr="$(hc_spawn "$t$role" "$home" "$space" "$repo:$tab" "$parent" --label "team=$slug" --label "role=$role" -- \
       env "AGENT_TOOLS_ROLE=$role" "AGENT_TOOLS_TIMINGS=$timings" "TEAM_CYCLES=$cycles" "TEAM_PREFIX=$t" \
-        claude --permission-mode auto --model "$m" --settings "$(team_settings "$role")" \
+        team claude --permission-mode auto --model "$m" --settings "$(team_settings "$role")" \
         --append-system-prompt-file "$(compose_prompt "$cycles" "${first[$role]}" no)" "$@")"
     ui_ready "$role" "$t$role" "$m" >&2 || die "the $role didn't start; see the $tab tab in the app"
     echo "$addr"
@@ -771,6 +778,9 @@ case "$cmd" in
   design) team_design "$@" ;;
   times) timings_report "$(main_checkout "$(this_repo)")" ;;
   usage) usage_team "$(main_checkout "$(this_repo)")" "$@" ;;
+  models) models_cmd "$@" ;;
+  providers) providers_cmd "$@" ;;
+  claude) claude_exec "$@" ;;
   version|-v|--version) echo "team $(ui_version)" ;;
   ""|-h|--help|help) usage ;;
   *) die "unknown command: $cmd (try team help)" ;;

@@ -50,7 +50,9 @@ tool() {
   {
     printf '#!%s\nset -o errexit\nset -o nounset\nset -o pipefail\n' "$interp"
     for kv in "$@"; do printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}"; done
-    printf '\nexport PATH=%q:"$PATH"\n\n' "$prefix/bin${path:+:$path}"
+    # The PATH it was run with, for the agents it starts (`<tool> claude`):
+    # theirs, not this script's tools first.
+    printf '\nexport AGENT_TOOLS_CALLER_PATH="${AGENT_TOOLS_CALLER_PATH:-$PATH}"\nexport PATH=%q:"$PATH"\n\n' "$prefix/bin${path:+:$path}"
     cat "$here/lib.sh"; [ -z "$(tail -c1 "$here/lib.sh")" ] || echo; cat "$src"
   } > "$out/bin/$name"
   chmod 755 "$out/bin/$name"
